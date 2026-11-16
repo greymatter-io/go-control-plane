@@ -1007,12 +1007,35 @@ type Cluster struct {
 	// :ref:`DnsCluster<envoy_v3_api_msg_extensions.clusters.dns.v3.DnsCluster>`.
 	// [#extension-category: envoy.network.dns_resolver]
 	TypedDnsResolverConfig *v34.TypedExtensionConfig `protobuf:"bytes,55,opt,name=typed_dns_resolver_config,json=typedDnsResolverConfig,proto3" json:"typed_dns_resolver_config,omitempty"`
-	// Optional configuration for having cluster readiness block on warm-up. Currently, only applicable for
-	// :ref:`STRICT_DNS<envoy_v3_api_enum_value_config.cluster.v3.Cluster.DiscoveryType.STRICT_DNS>`,
-	// or :ref:`LOGICAL_DNS<envoy_v3_api_enum_value_config.cluster.v3.Cluster.DiscoveryType.LOGICAL_DNS>`,
-	// or :ref:`Redis Cluster<arch_overview_redis>`.
-	// If true, cluster readiness blocks on warm-up. If false, the cluster will complete
-	// initialization whether or not warm-up has completed. Defaults to true.
+	// Controls whether a warming cluster gates the CDS ACK sent to the management server.
+	// Defaults to true.
+	//
+	// When ``true`` (default), Envoy holds back the CDS ACK while the cluster is warming, so an
+	// ADS implementation can detect cluster readiness before sending dependent RDS updates. This
+	// reduces 503s from routes referencing clusters that are not yet ready.
+	//
+	// When ``false``, the cluster is excluded from that hold: it continues warming normally but
+	// no longer gates the CDS ACK. Set this to ``false`` when a cluster may warm slowly or
+	// indefinitely (e.g. a missing SDS secret or EDS endpoints not yet delivered by the control
+	// plane) and you want to avoid stalling all other ADS updates.
+	//
+	// .. note::
+	//   Clusters added during server initialization are not subject to CDS pause gating; this
+	//   field only affects clusters added or updated via CDS after initialization completes.
+	//
+	// .. note::
+	//   Setting this to ``false`` accepts a window where requests may receive 503 responses if
+	//   routes reference this cluster before it finishes warming.
+	//
+	// For :ref:`STRICT_DNS<envoy_v3_api_enum_value_config.cluster.v3.Cluster.DiscoveryType.STRICT_DNS>`,
+	// :ref:`LOGICAL_DNS<envoy_v3_api_enum_value_config.cluster.v3.Cluster.DiscoveryType.LOGICAL_DNS>`,
+	// and :ref:`Redis Cluster<arch_overview_redis>`, setting this to ``false`` additionally causes
+	// the cluster to complete initialization immediately without waiting for DNS to resolve,
+	// making the cluster active right away with zero hosts. Hosts are added as DNS and (for Redis)
+	// ``CLUSTER SLOTS`` responses arrive. If SDS-backed TLS is configured, the cluster still waits
+	// for the secret regardless of this field; set ``initial_fetch_timeout`` on the
+	// :ref:`SdsSecretConfig.sds_config<envoy_v3_api_field_extensions.transport_sockets.tls.v3.SdsSecretConfig.sds_config>`
+	// to bound that wait.
 	WaitForWarmOnInit *wrapperspb.BoolValue `protobuf:"bytes,54,opt,name=wait_for_warm_on_init,json=waitForWarmOnInit,proto3" json:"wait_for_warm_on_init,omitempty"`
 	// If specified, outlier detection will be enabled for this upstream cluster.
 	// Each of the configuration values can be overridden via
@@ -3283,7 +3306,11 @@ func (*Cluster_CommonLbConfig_LocalityWeightedLbConfig) Descriptor() ([]byte, []
 type Cluster_CommonLbConfig_ConsistentHashingLbConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// If set to ``true``, the cluster will use hostname instead of the resolved
-	// address as the key to consistently hash to an upstream host. Only valid for StrictDNS clusters with hostnames which resolve to a single IP address.
+	// address as the key to consistently hash to an upstream host. Only valid for
+	// ``STRICT_DNS``, ``STATIC`` and ``EDS`` clusters. The :ref:`hostname
+	// <envoy_v3_api_field_config.endpoint.v3.Endpoint.hostname>` field of the endpoint is used as
+	// the hostname if set. Otherwise, for ``STRICT_DNS`` clusters the configured endpoint address is
+	// used, and for other clusters the host falls back to hashing by the resolved address.
 	UseHostnameForHashing bool `protobuf:"varint,1,opt,name=use_hostname_for_hashing,json=useHostnameForHashing,proto3" json:"use_hostname_for_hashing,omitempty"`
 	// Configures percentage of average cluster load to bound per upstream host. For example, with a value of 150
 	// no upstream host will get a load more than 1.5 times the average load of all the hosts in the cluster.

@@ -142,7 +142,9 @@ func (TokenUsageExtraction_UsageSignal) EnumDescriptor() ([]byte, []int) {
 // of “request_handling“ and “response_handling“. Which routes are AI
 // endpoints — and which :ref:`wire API <envoy_v3_api_enum_type.ai.v3.LLMProtocol>`
 // each speaks — is declared with the :ref:`per-route configuration
-// <envoy_v3_api_msg_extensions.filters.http.ai_protocol_manager.v3.AiProtocolManagerPerRoute>`.
+// <envoy_v3_api_msg_extensions.filters.http.ai_protocol_manager.v3.AiProtocolManagerPerRoute>`,
+// or per request by a filter ahead naming the API in the
+// “envoy.ai.llm_protocol.request“ filter state object.
 type AiProtocolManager struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Request-side AI protocol processing. When unset, the decode path is a
@@ -154,9 +156,14 @@ type AiProtocolManager struct {
 	// AI filters, in order. They run over a declared AI endpoint's parsed request payload
 	// before it continues down the HTTP filter chain, and require ``request_handling``.
 	// [#extension-category: envoy.http.ai_filters]
-	Filters       []*v3.TypedExtensionConfig `protobuf:"bytes,3,rep,name=filters,proto3" json:"filters,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Filters []*v3.TypedExtensionConfig `protobuf:"bytes,3,rep,name=filters,proto3" json:"filters,omitempty"`
+	// External buffer implementation configuration. When unset, the
+	// :ref:`in-memory buffer <envoy_v3_api_msg_extensions.ai_protocol_manager.external_buffer.in_memory.v3.InMemory>`
+	// is used, which does not bound the size of the payload it holds.
+	// [#extension-category: envoy.ai_protocol_manager.external_buffer]
+	ExternalBufferConfig *v3.TypedExtensionConfig `protobuf:"bytes,4,opt,name=external_buffer_config,json=externalBufferConfig,proto3" json:"external_buffer_config,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *AiProtocolManager) Reset() {
@@ -206,6 +213,13 @@ func (x *AiProtocolManager) GetResponseHandling() *ResponseHandling {
 func (x *AiProtocolManager) GetFilters() []*v3.TypedExtensionConfig {
 	if x != nil {
 		return x.Filters
+	}
+	return nil
+}
+
+func (x *AiProtocolManager) GetExternalBufferConfig() *v3.TypedExtensionConfig {
+	if x != nil {
+		return x.ExternalBufferConfig
 	}
 	return nil
 }
@@ -416,10 +430,12 @@ type TokenUsageExtraction struct {
 	// Defaults to ``false``: only routes carrying an
 	// :ref:`AiProtocolManagerPerRoute
 	// <envoy_v3_api_msg_extensions.filters.http.ai_protocol_manager.v3.AiProtocolManagerPerRoute>`
-	// configuration are inspected, so enabling token usage on a mixed listener
-	// does not silently parse unrelated JSON/SSE responses. Enable this for
-	// response-only installations whose routes cannot be declared — for
-	// example an upstream installation on a dynamic-forward-proxy cluster.
+	// configuration, and requests whose ``envoy.ai.llm_protocol.request`` filter
+	// state object names an API, are inspected, so enabling token usage on a
+	// mixed listener does not silently parse unrelated JSON/SSE responses.
+	// Enable this for response-only installations whose routes cannot be
+	// declared — for example an upstream installation on a
+	// dynamic-forward-proxy cluster.
 	IncludeUnconfiguredRoutes bool `protobuf:"varint,1,opt,name=include_unconfigured_routes,json=includeUnconfiguredRoutes,proto3" json:"include_unconfigured_routes,omitempty"`
 	// Fallback wire API used when the route does not identify a response API.
 	//
@@ -678,7 +694,17 @@ type RequestPerRoute struct {
 	// [#comment: Normalization is not implemented yet; a normalization knob
 	// will be added here once the transformation and its output contract
 	// exist.]
-	LlmProtocol   v31.LLMProtocol `protobuf:"varint,1,opt,name=llm_protocol,json=llmProtocol,proto3,enum=envoy.type.ai.v3.LLMProtocol" json:"llm_protocol,omitempty"`
+	LlmProtocol v31.LLMProtocol `protobuf:"varint,1,opt,name=llm_protocol,json=llmProtocol,proto3,enum=envoy.type.ai.v3.LLMProtocol" json:"llm_protocol,omitempty"`
+	// How clients on this route carry ``llm_protocol`` on HTTP: the
+	// :ref:`binding <config_http_filters_ai_protocol_manager_transcoder_instructions>`
+	// the transcoder reads the client's path and body under. When unset, the
+	// client's path is read under the API's own binding and the bindings Envoy
+	// defines for it, so one route takes clients of the Anthropic API and of
+	// Claude on Vertex AI alike. It needs ``llm_protocol``, and lapses for a
+	// request that the ``envoy.ai.llm_protocol.request`` filter state object
+	// names another API for. The ``envoy.ai.binding.request`` filter state
+	// object replaces it for one request.
+	Binding       *v31.LLMBinding `protobuf:"bytes,2,opt,name=binding,proto3" json:"binding,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -720,13 +746,30 @@ func (x *RequestPerRoute) GetLlmProtocol() v31.LLMProtocol {
 	return v31.LLMProtocol(0)
 }
 
+func (x *RequestPerRoute) GetBinding() *v31.LLMBinding {
+	if x != nil {
+		return x.Binding
+	}
+	return nil
+}
+
 // Per-route response-side behavior.
 type ResponsePerRoute struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The wire API the response on this route follows. This can differ from
 	// ``request.llm_protocol`` when the gateway performs protocol translation.
 	// ``LLM_PROTOCOL_UNSPECIFIED`` falls through the precedence chain above.
-	LlmProtocol   v31.LLMProtocol `protobuf:"varint,1,opt,name=llm_protocol,json=llmProtocol,proto3,enum=envoy.type.ai.v3.LLMProtocol" json:"llm_protocol,omitempty"`
+	LlmProtocol v31.LLMProtocol `protobuf:"varint,1,opt,name=llm_protocol,json=llmProtocol,proto3,enum=envoy.type.ai.v3.LLMProtocol" json:"llm_protocol,omitempty"`
+	// How the backend carries its API on HTTP: the
+	// :ref:`binding <config_http_filters_ai_protocol_manager_transcoder_instructions>`
+	// the transcoder renders the request's path from and applies to its body.
+	// When unset, a request whose backend speaks the client's API leaves in the
+	// binding it arrived in, and any other request in the backend API's own.
+	// It needs ``llm_protocol``, and lapses for a request that the
+	// ``envoy.ai.llm_protocol.response`` filter state object names another API
+	// for. The ``envoy.ai.binding.response`` filter state object replaces it for
+	// one request.
+	Binding       *v31.LLMBinding `protobuf:"bytes,2,opt,name=binding,proto3" json:"binding,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -768,15 +811,23 @@ func (x *ResponsePerRoute) GetLlmProtocol() v31.LLMProtocol {
 	return v31.LLMProtocol(0)
 }
 
+func (x *ResponsePerRoute) GetBinding() *v31.LLMBinding {
+	if x != nil {
+		return x.Binding
+	}
+	return nil
+}
+
 var File_envoy_extensions_filters_http_ai_protocol_manager_v3_ai_protocol_manager_proto protoreflect.FileDescriptor
 
 const file_envoy_extensions_filters_http_ai_protocol_manager_v3_ai_protocol_manager_proto_rawDesc = "" +
 	"\n" +
-	"Nenvoy/extensions/filters/http/ai_protocol_manager/v3/ai_protocol_manager.proto\x124envoy.extensions.filters.http.ai_protocol_manager.v3\x1a$envoy/config/core/v3/extension.proto\x1a#envoy/type/ai/v3/llm_protocol.proto\x1a\x1egoogle/protobuf/wrappers.proto\x1a\x1fxds/annotations/v3/status.proto\x1a\x1dudpa/annotations/status.proto\x1a\x17validate/validate.proto\"\xc0\x02\n" +
+	"Nenvoy/extensions/filters/http/ai_protocol_manager/v3/ai_protocol_manager.proto\x124envoy.extensions.filters.http.ai_protocol_manager.v3\x1a$envoy/config/core/v3/extension.proto\x1a\"envoy/type/ai/v3/llm_binding.proto\x1a#envoy/type/ai/v3/llm_protocol.proto\x1a\x1egoogle/protobuf/wrappers.proto\x1a\x1fxds/annotations/v3/status.proto\x1a\x1dudpa/annotations/status.proto\x1a\x17validate/validate.proto\"\xa2\x03\n" +
 	"\x11AiProtocolManager\x12p\n" +
 	"\x10request_handling\x18\x01 \x01(\v2E.envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandlingR\x0frequestHandling\x12s\n" +
 	"\x11response_handling\x18\x02 \x01(\v2F.envoy.extensions.filters.http.ai_protocol_manager.v3.ResponseHandlingR\x10responseHandling\x12D\n" +
-	"\afilters\x18\x03 \x03(\v2*.envoy.config.core.v3.TypedExtensionConfigR\afilters\"\xf2\x02\n" +
+	"\afilters\x18\x03 \x03(\v2*.envoy.config.core.v3.TypedExtensionConfigR\afilters\x12`\n" +
+	"\x16external_buffer_config\x18\x04 \x01(\v2*.envoy.config.core.v3.TypedExtensionConfigR\x14externalBufferConfig\"\xf2\x02\n" +
 	"\x0fRequestHandling\x12:\n" +
 	"\x19parse_unconfigured_routes\x18\x01 \x01(\bR\x17parseUnconfiguredRoutes\x12b\n" +
 	"\x06limits\x18\x02 \x01(\v2J.envoy.extensions.filters.http.ai_protocol_manager.v3.RequestParsingLimitsR\x06limits\x12\x8e\x01\n" +
@@ -805,11 +856,13 @@ const file_envoy_extensions_filters_http_ai_protocol_manager_v3_ai_protocol_mana
 	"\x15max_parsed_sse_events\x18\x03 \x01(\v2\x1c.google.protobuf.UInt32ValueB\a\xfaB\x04*\x02(\x01R\x12maxParsedSseEvents\"\xe0\x01\n" +
 	"\x19AiProtocolManagerPerRoute\x12_\n" +
 	"\arequest\x18\x01 \x01(\v2E.envoy.extensions.filters.http.ai_protocol_manager.v3.RequestPerRouteR\arequest\x12b\n" +
-	"\bresponse\x18\x02 \x01(\v2F.envoy.extensions.filters.http.ai_protocol_manager.v3.ResponsePerRouteR\bresponse\"]\n" +
+	"\bresponse\x18\x02 \x01(\v2F.envoy.extensions.filters.http.ai_protocol_manager.v3.ResponsePerRouteR\bresponse\"\x95\x01\n" +
 	"\x0fRequestPerRoute\x12J\n" +
-	"\fllm_protocol\x18\x01 \x01(\x0e2\x1d.envoy.type.ai.v3.LLMProtocolB\b\xfaB\x05\x82\x01\x02\x10\x01R\vllmProtocol\"^\n" +
+	"\fllm_protocol\x18\x01 \x01(\x0e2\x1d.envoy.type.ai.v3.LLMProtocolB\b\xfaB\x05\x82\x01\x02\x10\x01R\vllmProtocol\x126\n" +
+	"\abinding\x18\x02 \x01(\v2\x1c.envoy.type.ai.v3.LLMBindingR\abinding\"\x96\x01\n" +
 	"\x10ResponsePerRoute\x12J\n" +
-	"\fllm_protocol\x18\x01 \x01(\x0e2\x1d.envoy.type.ai.v3.LLMProtocolB\b\xfaB\x05\x82\x01\x02\x10\x01R\vllmProtocolB\xe1\x01\xba\x80\xc8\xd1\x06\x02\x10\x02\xd2Ƥ\xe1\x06\x02\b\x01\n" +
+	"\fllm_protocol\x18\x01 \x01(\x0e2\x1d.envoy.type.ai.v3.LLMProtocolB\b\xfaB\x05\x82\x01\x02\x10\x01R\vllmProtocol\x126\n" +
+	"\abinding\x18\x02 \x01(\v2\x1c.envoy.type.ai.v3.LLMBindingR\abindingB\xe1\x01\xba\x80\xc8\xd1\x06\x02\x10\x02\xd2Ƥ\xe1\x06\x02\b\x01\n" +
 	"Bio.envoyproxy.envoy.extensions.filters.http.ai_protocol_manager.v3B\x16AiProtocolManagerProtoP\x01Zqgithub.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ai_protocol_manager/v3;ai_protocol_managerv3b\x06proto3"
 
 var (
@@ -841,30 +894,34 @@ var file_envoy_extensions_filters_http_ai_protocol_manager_v3_ai_protocol_manage
 	(*v3.TypedExtensionConfig)(nil),          // 11: envoy.config.core.v3.TypedExtensionConfig
 	(*wrapperspb.UInt32Value)(nil),           // 12: google.protobuf.UInt32Value
 	(v31.LLMProtocol)(0),                     // 13: envoy.type.ai.v3.LLMProtocol
+	(*v31.LLMBinding)(nil),                   // 14: envoy.type.ai.v3.LLMBinding
 }
 var file_envoy_extensions_filters_http_ai_protocol_manager_v3_ai_protocol_manager_proto_depIdxs = []int32{
 	3,  // 0: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManager.request_handling:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandling
 	5,  // 1: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManager.response_handling:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.ResponseHandling
 	11, // 2: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManager.filters:type_name -> envoy.config.core.v3.TypedExtensionConfig
-	4,  // 3: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandling.limits:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.RequestParsingLimits
-	0,  // 4: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandling.reserialize_body:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandling.BodyReserialization
-	12, // 5: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestParsingLimits.inline_string_threshold_bytes:type_name -> google.protobuf.UInt32Value
-	6,  // 6: envoy.extensions.filters.http.ai_protocol_manager.v3.ResponseHandling.token_usage:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction
-	13, // 7: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.default_llm_protocol:type_name -> envoy.type.ai.v3.LLMProtocol
-	7,  // 8: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.limits:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits
-	1,  // 9: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.usage_signal:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.UsageSignal
-	12, // 10: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits.max_sse_event_size:type_name -> google.protobuf.UInt32Value
-	12, // 11: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits.max_json_body_size:type_name -> google.protobuf.UInt32Value
-	12, // 12: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits.max_parsed_sse_events:type_name -> google.protobuf.UInt32Value
-	9,  // 13: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManagerPerRoute.request:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.RequestPerRoute
-	10, // 14: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManagerPerRoute.response:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.ResponsePerRoute
-	13, // 15: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestPerRoute.llm_protocol:type_name -> envoy.type.ai.v3.LLMProtocol
-	13, // 16: envoy.extensions.filters.http.ai_protocol_manager.v3.ResponsePerRoute.llm_protocol:type_name -> envoy.type.ai.v3.LLMProtocol
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	11, // 3: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManager.external_buffer_config:type_name -> envoy.config.core.v3.TypedExtensionConfig
+	4,  // 4: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandling.limits:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.RequestParsingLimits
+	0,  // 5: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandling.reserialize_body:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.RequestHandling.BodyReserialization
+	12, // 6: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestParsingLimits.inline_string_threshold_bytes:type_name -> google.protobuf.UInt32Value
+	6,  // 7: envoy.extensions.filters.http.ai_protocol_manager.v3.ResponseHandling.token_usage:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction
+	13, // 8: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.default_llm_protocol:type_name -> envoy.type.ai.v3.LLMProtocol
+	7,  // 9: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.limits:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits
+	1,  // 10: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.usage_signal:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtraction.UsageSignal
+	12, // 11: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits.max_sse_event_size:type_name -> google.protobuf.UInt32Value
+	12, // 12: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits.max_json_body_size:type_name -> google.protobuf.UInt32Value
+	12, // 13: envoy.extensions.filters.http.ai_protocol_manager.v3.TokenUsageExtractionLimits.max_parsed_sse_events:type_name -> google.protobuf.UInt32Value
+	9,  // 14: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManagerPerRoute.request:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.RequestPerRoute
+	10, // 15: envoy.extensions.filters.http.ai_protocol_manager.v3.AiProtocolManagerPerRoute.response:type_name -> envoy.extensions.filters.http.ai_protocol_manager.v3.ResponsePerRoute
+	13, // 16: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestPerRoute.llm_protocol:type_name -> envoy.type.ai.v3.LLMProtocol
+	14, // 17: envoy.extensions.filters.http.ai_protocol_manager.v3.RequestPerRoute.binding:type_name -> envoy.type.ai.v3.LLMBinding
+	13, // 18: envoy.extensions.filters.http.ai_protocol_manager.v3.ResponsePerRoute.llm_protocol:type_name -> envoy.type.ai.v3.LLMProtocol
+	14, // 19: envoy.extensions.filters.http.ai_protocol_manager.v3.ResponsePerRoute.binding:type_name -> envoy.type.ai.v3.LLMBinding
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() {

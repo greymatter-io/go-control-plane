@@ -1015,6 +1015,8 @@ func (m *Bootstrap) validate(all bool) error {
 
 	// no validation rules for EnableWorkerCpuAffinity
 
+	// no validation rules for EnableBreakingChangesObservability
+
 	switch v := m.StatsFlush.(type) {
 	case *Bootstrap_StatsFlushOnAdmin:
 		if v == nil {
@@ -1082,6 +1084,47 @@ func (m *Bootstrap) validate(all bool) error {
 					errors = append(errors, err)
 				}
 
+			}
+		}
+
+	case *Bootstrap_RuntimeStatsEvictionInterval:
+		if v == nil {
+			err := BootstrapValidationError{
+				field:  "StatsEviction",
+				reason: "oneof value cannot be a typed-nil",
+			}
+			if !all {
+				return err
+			}
+			errors = append(errors, err)
+		}
+
+		if all {
+			switch v := interface{}(m.GetRuntimeStatsEvictionInterval()).(type) {
+			case interface{ ValidateAll() error }:
+				if err := v.ValidateAll(); err != nil {
+					errors = append(errors, BootstrapValidationError{
+						field:  "RuntimeStatsEvictionInterval",
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			case interface{ Validate() error }:
+				if err := v.Validate(); err != nil {
+					errors = append(errors, BootstrapValidationError{
+						field:  "RuntimeStatsEvictionInterval",
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			}
+		} else if v, ok := interface{}(m.GetRuntimeStatsEvictionInterval()).(interface{ Validate() error }); ok {
+			if err := v.Validate(); err != nil {
+				return BootstrapValidationError{
+					field:  "RuntimeStatsEvictionInterval",
+					reason: "embedded message failed validation",
+					cause:  err,
+				}
 			}
 		}
 

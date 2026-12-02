@@ -451,7 +451,7 @@ func newRequestGate(t *testing.T, typeURL string) *requestGate {
 }
 
 func (g *requestGate) callbacks() server.Callbacks {
-	return server.CallbackFuncs{StreamRequestFunc: func(_ int64, req *discovery.DiscoveryRequest) error {
+	return server.CallbackFuncs{StreamRequestFunc: func(_ context.Context, _ int64, req *discovery.DiscoveryRequest) error {
 		if req.GetTypeUrl() == g.typeURL {
 			close(g.entered)
 			<-g.proceed

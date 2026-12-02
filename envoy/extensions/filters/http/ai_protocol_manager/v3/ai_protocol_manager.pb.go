@@ -153,8 +153,8 @@ type AiProtocolManager struct {
 	// Response-side AI protocol processing. When unset, the encode path is a
 	// pure passthrough.
 	ResponseHandling *ResponseHandling `protobuf:"bytes,2,opt,name=response_handling,json=responseHandling,proto3" json:"response_handling,omitempty"`
-	// AI filters, in order. They run over a declared AI endpoint's parsed request payload
-	// before it continues down the HTTP filter chain, and require ``request_handling``.
+	// AI filters, in order. They run over every parsed request payload before it continues down the
+	// HTTP filter chain, and require ``request_handling``.
 	// [#extension-category: envoy.http.ai_filters]
 	Filters []*v3.TypedExtensionConfig `protobuf:"bytes,3,rep,name=filters,proto3" json:"filters,omitempty"`
 	// External buffer implementation configuration. When unset, the
@@ -239,6 +239,11 @@ type RequestHandling struct {
 	// When ``true``, such routes are parsed too, but never failed over it — a
 	// route that declared no AI wire contract has nothing to hold its payload
 	// to, so a body that fails to parse is forwarded unchanged.
+	//
+	// A body that parses runs the :ref:`AI filters
+	// <envoy_v3_api_field_extensions.filters.http.ai_protocol_manager.v3.AiProtocolManager.filters>`
+	// with no API declared, and one of them may reject the request. The response runs them only
+	// if one of them detected the request's API.
 	//
 	// Only requests that can be held to end of stream are taken: the request must
 	// carry a JSON content type (``application/json`` or a ``+json`` suffix) and
@@ -696,7 +701,7 @@ type RequestPerRoute struct {
 	// exist.]
 	LlmProtocol v31.LLMProtocol `protobuf:"varint,1,opt,name=llm_protocol,json=llmProtocol,proto3,enum=envoy.type.ai.v3.LLMProtocol" json:"llm_protocol,omitempty"`
 	// How clients on this route carry ``llm_protocol`` on HTTP: the
-	// :ref:`binding <config_http_filters_ai_protocol_manager_transcoder_instructions>`
+	// :ref:`binding <config_http_ai_filters_transcoder_instructions>`
 	// the transcoder reads the client's path and body under. When unset, the
 	// client's path is read under the API's own binding and the bindings Envoy
 	// defines for it, so one route takes clients of the Anthropic API and of
@@ -761,7 +766,7 @@ type ResponsePerRoute struct {
 	// ``LLM_PROTOCOL_UNSPECIFIED`` falls through the precedence chain above.
 	LlmProtocol v31.LLMProtocol `protobuf:"varint,1,opt,name=llm_protocol,json=llmProtocol,proto3,enum=envoy.type.ai.v3.LLMProtocol" json:"llm_protocol,omitempty"`
 	// How the backend carries its API on HTTP: the
-	// :ref:`binding <config_http_filters_ai_protocol_manager_transcoder_instructions>`
+	// :ref:`binding <config_http_ai_filters_transcoder_instructions>`
 	// the transcoder renders the request's path from and applies to its body.
 	// When unset, a request whose backend speaks the client's API leaves in the
 	// binding it arrived in, and any other request in the backend API's own.

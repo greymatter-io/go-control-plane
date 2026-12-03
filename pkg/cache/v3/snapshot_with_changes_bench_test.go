@@ -27,18 +27,24 @@ func benchCluster(i, gen int) *cluster.Cluster {
 	}
 }
 
+// benchDeltaClient is a wildcard delta client on one node. Like the delta server, it applies
+// each response to its subscription and then sends an ACK.
 type benchDeltaClient struct {
-	sub   stream.Subscription
-	ch    chan DeltaResponse
-	nonce string
+	node      string
+	sub       stream.Subscription
+	ch        chan DeltaResponse
+	nonce     string
+	responses int // The number of responses that the client received.
 }
 
 func (c *benchDeltaClient) watch(b *testing.B, cache SnapshotCache) {
 	b.Helper()
-	_, err := cache.CreateDeltaWatch(&DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: c.nonce}, &c.sub, c.ch)
+	// The delta server passes the subscription by value.
+	_, err := cache.CreateDeltaWatch(&DeltaRequest{Node: &core.Node{Id: c.node}, TypeUrl: resource.ClusterType, ResponseNonce: c.nonce}, c.sub, c.ch)
 	require.NoError(b, err)
 }
 
+// recv waits for one response, checks its size, applies it, and sets the nonce for the next ACK.
 func (c *benchDeltaClient) recv(b *testing.B, want int) {
 	b.Helper()
 	select {
@@ -48,8 +54,9 @@ func (c *benchDeltaClient) recv(b *testing.B, want int) {
 		if len(out.GetResources()) != want {
 			b.Fatalf("got %d resources, want %d", len(out.GetResources()), want)
 		}
-		c.sub.SetReturnedResources(r.GetReturnedResources())
-		c.nonce = "1"
+		require.True(b, applyDeltaResponse(&c.sub, r), "the response does not describe its changes, so the benchmark would not use ApplyReturnedResources")
+		c.responses++
+		c.nonce = strconv.Itoa(c.responses)
 	case <-time.After(10 * time.Second):
 		b.Fatal("no delta response")
 	}
@@ -93,7 +100,7 @@ func BenchmarkSnapshotCacheUpdate(b *testing.B) {
 				current, err := NewSnapshot("0", map[resource.Type][]types.Resource{resource.ClusterType: res})
 				require.NoError(b, err)
 				require.NoError(b, c.SetSnapshot(context.Background(), "n", current))
-				cl := &benchDeltaClient{sub: stream.NewDeltaSubscription(nil, nil, nil, true), ch: make(chan DeltaResponse, 1)}
+				cl := &benchDeltaClient{node: "n", sub: stream.NewDeltaSubscription(nil, nil, nil, true), ch: make(chan DeltaResponse, 1)}
 				cl.watch(b, c)
 				cl.recv(b, n)
 
@@ -114,6 +121,95 @@ func BenchmarkSnapshotCacheUpdate(b *testing.B) {
 					current = next
 				}
 			})
+		}
+	}
+}
+
+// BenchmarkSnapshotCacheFleetUpdate measures one update of a fleet of delta streams. Each
+// stream is a wildcard CDS client on its own node. One operation sets a snapshot with
+// benchChangedPerUpdate changed clusters on every node. Then every client receives its
+// response, applies it, and sends an ACK. With a shared snapshot, all nodes use the same
+// Snapshot. With a per-node snapshot, each node has its own Snapshot.
+func BenchmarkSnapshotCacheFleetUpdate(b *testing.B) {
+	for _, streams := range []int{1000, 10000} {
+		for _, n := range []int{1000, 10000} {
+			for _, shared := range []bool{true, false} {
+				// This case holds 10000 snapshots of 10000 clusters each. It needs more
+				// memory than a typical development machine has.
+				if !shared && streams == 10000 && n == 10000 {
+					continue
+				}
+				kind := "per-node"
+				if shared {
+					kind = "shared"
+				}
+				b.Run(fmt.Sprintf("streams=%d/clusters=%d/snapshot=%s", streams, n, kind), func(b *testing.B) {
+					benchFleetUpdate(b, streams, n, shared)
+				})
+			}
+		}
+	}
+}
+
+func benchFleetUpdate(b *testing.B, streams, n int, shared bool) {
+	b.Helper()
+	ctx := context.Background()
+	res := make([]types.Resource, n)
+	for i := range res {
+		res[i] = benchCluster(i, 0)
+	}
+	// snapshotFor returns the snapshot of a client. A shared run builds it once, and a
+	// per-node run builds it each time.
+	var shareable *Snapshot
+	snapshotFor := func(build func() (*Snapshot, error)) *Snapshot {
+		if shared && shareable != nil {
+			return shareable
+		}
+		s, err := build()
+		require.NoError(b, err)
+		if shared {
+			shareable = s
+		}
+		return s
+	}
+
+	c := NewSnapshotCache(false, IDHash{}, nil)
+	current := make([]*Snapshot, streams)
+	clients := make([]*benchDeltaClient, streams)
+	for i := range clients {
+		current[i] = snapshotFor(func() (*Snapshot, error) {
+			return NewSnapshot("0", map[resource.Type][]types.Resource{resource.ClusterType: res})
+		})
+		clients[i] = &benchDeltaClient{
+			node: "node-" + strconv.Itoa(i),
+			sub:  stream.NewDeltaSubscription(nil, nil, nil, true),
+			ch:   make(chan DeltaResponse, 1),
+		}
+		require.NoError(b, c.SetSnapshot(ctx, clients[i].node, current[i]))
+		clients[i].watch(b, c)
+		clients[i].recv(b, n)
+		clients[i].watch(b, c)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for it := 1; it <= b.N; it++ {
+		changed := make([]types.Resource, benchChangedPerUpdate)
+		for j := range changed {
+			changed[j] = benchCluster((it*benchChangedPerUpdate+j)%n, it)
+		}
+		version := strconv.Itoa(it)
+		// Build one new shared snapshot in each iteration.
+		shareable = nil
+		for i, cl := range clients {
+			current[i] = snapshotFor(func() (*Snapshot, error) {
+				return current[i].WithChanges(resource.ClusterType, version, changed, nil)
+			})
+			require.NoError(b, c.SetSnapshot(ctx, cl.node, current[i]))
+		}
+		for _, cl := range clients {
+			cl.recv(b, benchChangedPerUpdate)
+			cl.watch(b, c)
 		}
 	}
 }

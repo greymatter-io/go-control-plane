@@ -23,18 +23,18 @@ import (
 // streamTimeout bounds each wait for the server in these tests.
 const streamTimeout = 10 * time.Second
 
-// fastPathStream is a delta stream for a test. The test writes requests to recv and reads
+// deltaTestStream is a delta stream for a test. The test writes requests to recv and reads
 // responses from sent.
-type fastPathStream struct {
+type deltaTestStream struct {
 	grpc.ServerStream
 	ctx  context.Context
 	recv chan *discovery.DeltaDiscoveryRequest
 	sent chan *discovery.DeltaDiscoveryResponse
 }
 
-func (s *fastPathStream) Context() context.Context { return s.ctx }
+func (s *deltaTestStream) Context() context.Context { return s.ctx }
 
-func (s *fastPathStream) Send(resp *discovery.DeltaDiscoveryResponse) error {
+func (s *deltaTestStream) Send(resp *discovery.DeltaDiscoveryResponse) error {
 	select {
 	case s.sent <- resp:
 		return nil
@@ -43,7 +43,7 @@ func (s *fastPathStream) Send(resp *discovery.DeltaDiscoveryResponse) error {
 	}
 }
 
-func (s *fastPathStream) Recv() (*discovery.DeltaDiscoveryRequest, error) {
+func (s *deltaTestStream) Recv() (*discovery.DeltaDiscoveryRequest, error) {
 	select {
 	case req := <-s.recv:
 		return req, nil
@@ -53,7 +53,7 @@ func (s *fastPathStream) Recv() (*discovery.DeltaDiscoveryRequest, error) {
 }
 
 // next returns the next response of the stream.
-func (s *fastPathStream) next(t *testing.T) *discovery.DeltaDiscoveryResponse {
+func (s *deltaTestStream) next(t *testing.T) *discovery.DeltaDiscoveryResponse {
 	t.Helper()
 	select {
 	case resp := <-s.sent:
@@ -64,12 +64,15 @@ func (s *fastPathStream) next(t *testing.T) *discovery.DeltaDiscoveryResponse {
 	}
 }
 
-// fastPathCluster returns a cluster whose version changes with gen.
-func fastPathCluster(name string, gen int) types.Resource {
+// versionedCluster returns a cluster whose version changes with gen.
+func versionedCluster(name string, gen int) types.Resource {
 	return &cluster.Cluster{Name: name, AltStatName: strconv.Itoa(gen)}
 }
 
-func TestDeltaServerTakesFastPaths(t *testing.T) {
+// TestDeltaServerSendsOnlyChangedResources runs a delta stream through the server while the
+// snapshot changes one cluster at a time with WithChanges. After the first response, each
+// response must send only the changed cluster.
+func TestDeltaServerSendsOnlyChangedResources(t *testing.T) {
 	const updates = 10
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -78,12 +81,12 @@ func TestDeltaServerTakesFastPaths(t *testing.T) {
 	srv := delta.NewServer(ctx, snapshotCache, nil)
 
 	snap, err := cache.NewSnapshot("1", map[rsrc.Type][]types.Resource{
-		rsrc.ClusterType: {fastPathCluster("a", 0), fastPathCluster("b", 0)},
+		rsrc.ClusterType: {versionedCluster("a", 0), versionedCluster("b", 0)},
 	})
 	require.NoError(t, err)
 	require.NoError(t, snapshotCache.SetSnapshot(ctx, "n", snap))
 
-	str := &fastPathStream{
+	str := &deltaTestStream{
 		ctx:  ctx,
 		recv: make(chan *discovery.DeltaDiscoveryRequest, 1),
 		sent: make(chan *discovery.DeltaDiscoveryResponse, 1),
@@ -103,7 +106,7 @@ func TestDeltaServerTakesFastPaths(t *testing.T) {
 			return snapshotCache.GetStatusInfo("n").GetNumDeltaWatches() == 1
 		}, streamTimeout, time.Millisecond)
 
-		next, err := snap.WithChanges(rsrc.ClusterType, strconv.Itoa(i+1), []types.Resource{fastPathCluster("a", i)}, nil)
+		next, err := snap.WithChanges(rsrc.ClusterType, strconv.Itoa(i+1), []types.Resource{versionedCluster("a", i)}, nil)
 		require.NoError(t, err)
 		require.NoError(t, snapshotCache.SetSnapshot(ctx, "n", next))
 		snap = next
@@ -117,13 +120,10 @@ func TestDeltaServerTakesFastPaths(t *testing.T) {
 		return snapshotCache.GetStatusInfo("n").GetNumDeltaWatches() == 1
 	}, streamTimeout, time.Millisecond)
 
-	ack, update := cache.DeltaFastPathHits(snapshotCache)
-	assert.EqualValues(t, updates, update)
-	assert.EqualValues(t, updates+1, ack, "each ACK, including the first, takes the ACK fast path")
-
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		require.NoError(t, err)
 	case <-time.After(streamTimeout):
 		require.FailNow(t, "the stream did not stop")
 	}

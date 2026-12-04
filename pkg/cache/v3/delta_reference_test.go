@@ -7,10 +7,10 @@ import (
 	"github.com/envoyproxy/go-control-plane/pkg/server/stream/v3"
 )
 
-// This file holds a frozen copy of createDeltaResponse from commit 450678310 and a model
-// of the delta watch life cycle at that commit. The differential test uses them as the
-// reference for the delta fast paths of SnapshotCache. Do not change them when the cache
-// code changes.
+// This file holds a frozen copy of createDeltaResponse from before the cache used diffs for
+// delta watches, and a model of the delta watch life cycle at that time. The differential
+// test compares the responses that SnapshotCache builds from a diff with this reference.
+// Do not change this file when the cache code changes.
 
 // referenceDeltaResponse is a copy of createDeltaResponse that returns the outcome
 // instead of a RawDeltaResponse. If respond is false, the cache at that commit does not

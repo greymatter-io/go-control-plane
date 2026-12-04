@@ -265,7 +265,7 @@ func numberedNames(n int) []string {
 	return names
 }
 
-func TestDeltaUpdateFastPathUsesChangedNames(t *testing.T) {
+func TestDeltaUpdateFromDiffUsesChangedNames(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", numberedNames(1000)...)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
@@ -281,12 +281,12 @@ func TestDeltaUpdateFastPathUsesChangedNames(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Len(t, got.updated, 2)
 	assert.Equal(t, []string{"r0003"}, got.removed)
-	ack, update := DeltaFastPathHits(cache)
-	assert.EqualValues(t, 1, ack, "only the ACK that settled the client takes the ACK fast path")
+	ack, update := DeltaResponsesFromDiff(cache)
+	assert.EqualValues(t, 1, ack, "the cache checks one ACK with a diff: the ACK that settled the client")
 	assert.EqualValues(t, 1, update)
 }
 
-func TestDeltaUpdateFastPathRemovalOnly(t *testing.T) {
+func TestDeltaUpdateFromDiffRemovalOnly(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b", "c")
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
@@ -304,11 +304,11 @@ func TestDeltaUpdateFastPathRemovalOnly(t *testing.T) {
 	assert.Empty(t, got[0].updated)
 	assert.Nil(t, got[1], "a watch that does not name the deleted resource stays open")
 	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
-	_, update := DeltaFastPathHits(cache)
+	_, update := DeltaResponsesFromDiff(cache)
 	assert.EqualValues(t, 2, update)
 }
 
-func TestDeltaUpdateFastPathSendsNewlySubscribedName(t *testing.T) {
+func TestDeltaUpdateFromDiffSendsNewlySubscribedName(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b")
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
@@ -322,7 +322,7 @@ func TestDeltaUpdateFastPathSendsNewlySubscribedName(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "later")
 	assert.Len(t, got.updated, 1)
-	_, update := DeltaFastPathHits(cache)
+	_, update := DeltaResponsesFromDiff(cache)
 	assert.EqualValues(t, 1, update)
 }
 
@@ -346,7 +346,7 @@ func TestDeltaDiffSharedAcrossNodes(t *testing.T) {
 	}
 
 	assert.Len(t, next.delta.diffs, 1, "the cache must compute the diff of one type one time")
-	_, update := DeltaFastPathHits(cache)
+	_, update := DeltaResponsesFromDiff(cache)
 	assert.EqualValues(t, nodes, update)
 }
 
@@ -404,7 +404,8 @@ func TestDeltaWatchNotReachedBySetSnapshotFallsBack(t *testing.T) {
 	// The cluster watch has a channel that nobody reads.
 	blocked := stream.NewDeltaSubscription(nil, nil, maps.Clone(first.GetVersionMap(resource.ClusterType)), true)
 	cancelBlocked, err := cache.CreateDeltaWatch(
-		&DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}, &blocked, make(chan DeltaResponse))
+		&DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}, &blocked, make(chan DeltaResponse),
+	)
 	require.NoError(t, err)
 
 	endpoints := newDiffClient("n", resource.EndpointType, nil, nil)
@@ -415,15 +416,15 @@ func TestDeltaWatchNotReachedBySetSnapshotFallsBack(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, cache.SetSnapshot(ctx, "n", second), context.Canceled)
 	require.Nil(t, endpoints.real.drain(t))
-	_, before := DeltaFastPathHits(cache)
+	_, before := DeltaResponsesFromDiff(cache)
 
 	cancelBlocked()
 	third := build("3", 2, 2)
 	got := setSnapshot(t, cache, "n", third, endpoints)[0]
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "e")
-	_, after := DeltaFastPathHits(cache)
-	assert.Equal(t, before, after, "the endpoint watch is two snapshots behind and must not use the fast path")
+	_, after := DeltaResponsesFromDiff(cache)
+	assert.Equal(t, before, after, "the endpoint watch is two snapshots behind, so the cache must compare all resources")
 }
 
 func TestDeltaChangesIgnoredWhenResourcesEditedAfterWithChanges(t *testing.T) {
@@ -580,9 +581,9 @@ func TestSnapshotChangedNamesRejectsForeignRef(t *testing.T) {
 	assert.Empty(t, next.delta.diffs, "the copy must not write to the state of the original")
 }
 
-// ackHits returns the number of ACK fast path hits of the cache.
-func ackHits(cache SnapshotCache) int64 {
-	ack, _ := DeltaFastPathHits(cache)
+// acksFromDiff returns the value of the deltaACKsFromDiff counter of the cache.
+func acksFromDiff(cache SnapshotCache) int64 {
+	ack, _ := DeltaResponsesFromDiff(cache)
 	return ack
 }
 
@@ -617,10 +618,10 @@ func TestDeltaACKUpToDateOpensWatchWithoutComparison(t *testing.T) {
 	client := newDiffClient("n", resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, base)
 	require.Nil(t, client.compare(t, "ack"))
-	assert.EqualValues(t, 1, ackHits(cache)-before)
+	assert.EqualValues(t, 1, acksFromDiff(cache)-before)
 	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
 }
 
@@ -633,13 +634,13 @@ func TestDeltaACKUpToDateAllocationsDoNotDependOnResources(t *testing.T) {
 		client := newDiffClient("n", resource.ClusterType, nil, nil)
 		client.settled(t, cache, base)
 
-		before := ackHits(cache)
+		before := acksFromDiff(cache)
 		runs := 20
 		got := testing.AllocsPerRun(runs, func() {
 			client.real.request(t, cache, false)
 		})
 		// AllocsPerRun calls the function one more time for a warm-up.
-		require.EqualValues(t, runs+1, ackHits(cache)-before, "every ACK must take the fast path")
+		require.EqualValues(t, runs+1, acksFromDiff(cache)-before, "the cache must check every ACK with a diff")
 		return got
 	}
 	small, large := allocs(1000), allocs(10000)
@@ -658,18 +659,18 @@ func TestDeltaACKOneSnapshotBehindUsesDiff(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, next)
 	got := client.compare(t, "ack one snapshot behind")
 	require.NotNil(t, got)
 	assert.Len(t, got.updated, 1)
 	assert.Equal(t, []string{"r0002"}, got.removed)
-	assert.EqualValues(t, 1, ackHits(cache)-before)
+	assert.EqualValues(t, 1, acksFromDiff(cache)-before)
 
 	// The next ACK is current.
 	client.request(t, cache, next)
 	require.Nil(t, client.compare(t, "ack after the response"))
-	assert.EqualValues(t, 2, ackHits(cache)-before)
+	assert.EqualValues(t, 2, acksFromDiff(cache)-before)
 }
 
 func TestDeltaACKOneSnapshotBehindOpensWatchWhenNothingChanged(t *testing.T) {
@@ -684,24 +685,25 @@ func TestDeltaACKOneSnapshotBehindOpensWatchWhenNothingChanged(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, next)
 	require.Nil(t, client.compare(t, "ack"), "the client does not subscribe to b")
-	assert.EqualValues(t, 1, ackHits(cache)-before)
+	assert.EqualValues(t, 1, acksFromDiff(cache)-before)
 	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
 
-	// The watch holds the returned snapshot of next, so the update fast path applies later.
+	// The watch holds the returned snapshot of next, so the cache answers the next update
+	// from a diff.
 	later, err := next.WithChanges(resource.ClusterType, "3", updateOf("a", 1), nil)
 	require.NoError(t, err)
 	got := setSnapshot(t, cache, "n", later, client)[0]
 	require.NotNil(t, got)
-	_, update := DeltaFastPathHits(cache)
+	_, update := DeltaResponsesFromDiff(cache)
 	assert.EqualValues(t, 1, update)
 }
 
 // TestDeltaACKTwoSnapshotsBehindMatchesReference covers a client that ACKs two snapshots
 // late. The snapshot of the client is still in memory, so the cache diffs it against the
-// current snapshot and the ACK takes the fast path. The response must equal the response
+// current snapshot and answers the ACK from the diff. The response must equal the response
 // of the reference.
 func TestDeltaACKTwoSnapshotsBehindMatchesReference(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
@@ -721,10 +723,10 @@ func TestDeltaACKTwoSnapshotsBehindMatchesReference(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", last))
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, last)
 	got := client.compare(t, "ack two snapshots behind")
-	assert.EqualValues(t, 1, ackHits(cache)-before)
+	assert.EqualValues(t, 1, acksFromDiff(cache)-before)
 	require.NotNil(t, got)
 	assert.Equal(t, []string{"r0002"}, got.removed)
 	assert.Len(t, got.updated, 1, "r0001 is back at the version of the client")
@@ -748,8 +750,8 @@ func TestDeltaACKWithSubscribeChangeUsesFullComparison(t *testing.T) {
 			sub:  func(c *diffClient) { c.updateSubscriptions(nil, []string{"a"}) },
 		},
 		{
-			// A subscription that kept its returned snapshot, with names in the request, must
-			// not take the fast path.
+			// For a request with names, the cache must compare all resources, even if the
+			// subscription kept its returned snapshot.
 			name: "names with an unchanged subscription",
 			req:  func(r *DeltaRequest) { r.ResourceNamesSubscribe = []string{"a"} },
 			sub:  func(*diffClient) {},
@@ -766,20 +768,20 @@ func TestDeltaACKWithSubscribeChangeUsesFullComparison(t *testing.T) {
 			tc.sub(client)
 			req := &DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}
 			tc.req(req)
-			before := ackHits(cache)
+			before := acksFromDiff(cache)
 			cancel, err := cache.CreateDeltaWatch(req, &client.real.sub, client.real.ch)
 			require.NoError(t, err)
 			t.Cleanup(cancel)
 			client.reference.request(withVersionMap(t, base))
 			client.compare(t, tc.name)
-			assert.Zero(t, ackHits(cache)-before)
+			assert.Zero(t, acksFromDiff(cache)-before)
 		})
 	}
 }
 
 // TestDeltaRequestWithoutNonceIsNotAnACK covers a wildcard client that is current with the
 // snapshot and sends a request with no names and no response nonce. The cache must answer
-// with an empty response, like for a new stream, and must not take the ACK fast path.
+// with an empty response, like for a new stream, and must compare all resources.
 func TestDeltaRequestWithoutNonceIsNotAnACK(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b")
@@ -790,13 +792,13 @@ func TestDeltaRequestWithoutNonceIsNotAnACK(t *testing.T) {
 	client.real.nonce = ""
 	client.reference.nonce = ""
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, base)
 	got := client.compare(t, "request without a nonce")
 	require.NotNil(t, got, "a wildcard request without a nonce gets a response")
 	assert.Empty(t, got.updated)
 	assert.Empty(t, got.removed)
-	assert.Zero(t, ackHits(cache)-before)
+	assert.Zero(t, acksFromDiff(cache)-before)
 }
 
 func TestDeltaNACKFollowsACKRules(t *testing.T) {
@@ -807,10 +809,10 @@ func TestDeltaNACKFollowsACKRules(t *testing.T) {
 	client.settled(t, cache, base)
 
 	t.Run("up to date", func(t *testing.T) {
-		before := ackHits(cache)
+		before := acksFromDiff(cache)
 		client.nack(t, cache, base)
 		require.Nil(t, client.compare(t, "nack"))
-		assert.EqualValues(t, 1, ackHits(cache)-before)
+		assert.EqualValues(t, 1, acksFromDiff(cache)-before)
 	})
 
 	t.Run("one snapshot behind", func(t *testing.T) {
@@ -819,10 +821,10 @@ func TestDeltaNACKFollowsACKRules(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
 
-		before := ackHits(cache)
+		before := acksFromDiff(cache)
 		client.nack(t, cache, next)
 		require.NotNil(t, client.compare(t, "nack"))
-		assert.EqualValues(t, 1, ackHits(cache)-before)
+		assert.EqualValues(t, 1, acksFromDiff(cache)-before)
 	})
 }
 
@@ -852,12 +854,12 @@ func TestDeltaACKAfterPrevCollectedFallsBack(t *testing.T) {
 	}
 	require.Nil(t, gone.Value(), "the garbage collector must collect the earlier snapshot")
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, next)
 	got := client.compare(t, "ack after the earlier snapshot is gone")
 	require.NotNil(t, got)
 	assert.Len(t, got.updated, 1)
-	assert.Zero(t, ackHits(cache)-before)
+	assert.Zero(t, acksFromDiff(cache)-before)
 }
 
 // TestDeltaACKUsesOwnRefOfStructCopy covers a current snapshot that is a struct copy of the
@@ -877,12 +879,12 @@ func TestDeltaACKUsesOwnRefOfStructCopy(t *testing.T) {
 	cp.VersionMap = nil
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", &cp))
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, &cp)
 	got := client.compare(t, "ack on a struct copy")
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "extra")
-	assert.EqualValues(t, 1, ackHits(cache)-before, "the cache can diff a copy that owns its VersionMap")
+	assert.EqualValues(t, 1, acksFromDiff(cache)-before, "the cache can diff a copy that owns its VersionMap")
 }
 
 func TestDeltaACKOnStructCopyWithSharedVersionMapFallsBack(t *testing.T) {
@@ -896,8 +898,8 @@ func TestDeltaACKOnStructCopyWithSharedVersionMapFallsBack(t *testing.T) {
 	cp := *orig
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", &cp))
 
-	before := ackHits(cache)
+	before := acksFromDiff(cache)
 	client.request(t, cache, &cp)
 	require.Nil(t, client.compare(t, "ack on a struct copy"))
-	assert.Zero(t, ackHits(cache)-before, "the copy does not own the VersionMap that it shares")
+	assert.Zero(t, acksFromDiff(cache)-before, "the copy does not own the VersionMap that it shares")
 }

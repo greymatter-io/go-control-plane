@@ -100,12 +100,13 @@ type snapshotCache struct {
 	watchCount      atomic.Int64
 	deltaWatchCount atomic.Int64
 
-	// deltaUpdateFastPath counts the delta watches that took the update fast path in
-	// SetSnapshot. deltaACKFastPath counts the delta watches that took the ACK fast path in
-	// CreateDeltaWatch. A count includes a response that then fails to send. Tests read the
-	// counts.
-	deltaUpdateFastPath atomic.Int64
-	deltaACKFastPath    atomic.Int64
+	// deltaUpdatesFromDiff counts the delta watches that SetSnapshot checks with a diff
+	// instead of a full comparison. deltaACKsFromDiff counts the ACKs and NACKs that
+	// CreateDeltaWatch checks with a diff. For an ACK from a client that is current, the
+	// diff is empty and the cache does no check. Each count includes a request or watch
+	// that gets no response, and a response that then fails to send. Tests read the counts.
+	deltaUpdatesFromDiff atomic.Int64
+	deltaACKsFromDiff    atomic.Int64
 
 	log log.Logger
 
@@ -387,10 +388,9 @@ func (cache *snapshotCache) respondSOTWWatches(ctx context.Context, info *status
 // respondDeltaWatches responds to the open delta watches of a node after SetSnapshot moved
 // the node from prev to snapshot. prev is nil if the node had no *Snapshot.
 //
-// A watch takes the fast path if the client is current with prev and the cache has a diff
-// from prev to snapshot. Then the cache checks only the changed names of the diff. Otherwise
-// the cache compares all resources, as createDeltaResponse does. The two paths give the same
-// responses.
+// If the client is current with prev and the cache can diff prev against snapshot, the
+// cache checks only the changed names of the diff. Otherwise the cache compares all
+// resources, as createDeltaResponse does. Both methods give the same responses.
 //
 // A watch that stays open records the snapshot that it is current with. A watch that
 // this function does not reach, because an earlier watch fails, keeps its old value, and
@@ -485,7 +485,7 @@ func (cache *snapshotCache) deltaResponseAfterSet(m deltaMove, watch DeltaRespon
 		// A prevRef that is not nil means that snapshot is a *Snapshot.
 		next := m.snapshot.(*Snapshot)
 		if resp, ok := responseFromDiff(next, m.nextRef, m.prev, m.prevRef, watch); ok {
-			cache.deltaUpdateFastPath.Add(1)
+			cache.deltaUpdatesFromDiff.Add(1)
 			return resp
 		}
 	}
@@ -812,9 +812,9 @@ func (cache *snapshotCache) CreateDeltaWatch(request *DeltaRequest, sub Subscrip
 // the snapshot, or nil if the client has nothing to receive. It also returns the
 // deltaRef value of the snapshot, or nil if the snapshot is not a *Snapshot.
 //
-// A request that acknowledges a response takes the ACK fast path, without a full
-// comparison. Each request that takes it adds 1 to deltaACKFastPath. A request qualifies
-// if all of these are true:
+// If a request that acknowledges a response qualifies, the cache checks it with a diff
+// instead of a full comparison. Each qualifying request adds 1 to deltaACKsFromDiff. A
+// request qualifies if all of these are true:
 //   - The subscription is a DeltaSubscription with a returned snapshot of the cache.
 //   - The request has a response nonce and does not subscribe or unsubscribe names.
 //   - The snapshot is a *Snapshot.
@@ -826,7 +826,7 @@ func (cache *snapshotCache) CreateDeltaWatch(request *DeltaRequest, sub Subscrip
 // exclusively.
 func (cache *snapshotCache) deltaResponseForNewWatch(snapshot ResourceSnapshot, watch DeltaResponseWatch) (*RawDeltaResponse, any, error) {
 	ref := snapshotRefOf(snapshot)
-	if resp, fast, err := cache.deltaResponseForACK(snapshot, ref, watch); err != nil || fast {
+	if resp, fromDiff, err := cache.deltaResponseForACK(snapshot, ref, watch); err != nil || fromDiff {
 		return resp, ref, err
 	}
 	if err := snapshot.ConstructVersionMap(); err != nil {
@@ -836,10 +836,12 @@ func (cache *snapshotCache) deltaResponseForNewWatch(snapshot ResourceSnapshot, 
 	return createDeltaResponse(snapshot, ref, watch, replyIfEmpty), ref, nil
 }
 
-// deltaResponseForACK is the ACK fast path of deltaResponseForNewWatch. If fast is false,
-// the request does not qualify and the caller must use createDeltaResponse. ref must be
-// the deltaRef value of cur.
-func (cache *snapshotCache) deltaResponseForACK(cur ResourceSnapshot, ref any, watch DeltaResponseWatch) (resp *RawDeltaResponse, fast bool, err error) {
+// deltaResponseForACK checks an ACK for deltaResponseForNewWatch with a diff. If the client
+// is current with cur, the diff is empty and it returns a nil response. Otherwise it diffs
+// the snapshot of the client against cur. If fromDiff is false, the request does not
+// qualify and the caller must use createDeltaResponse. ref must be the deltaRef value of
+// cur.
+func (cache *snapshotCache) deltaResponseForACK(cur ResourceSnapshot, ref any, watch DeltaResponseWatch) (resp *RawDeltaResponse, fromDiff bool, err error) {
 	req := watch.Request
 	ds, ok := watch.subscription.(DeltaSubscription)
 	if !ok || ref == nil || req.GetResponseNonce() == "" ||
@@ -853,7 +855,7 @@ func (cache *snapshotCache) deltaResponseForACK(cur ResourceSnapshot, ref any, w
 	if any(r) == ref {
 		// The client is current with cur. The response that recorded ref built the
 		// VersionMap of cur.
-		cache.deltaACKFastPath.Add(1)
+		cache.deltaACKsFromDiff.Add(1)
 		return nil, true, nil
 	}
 
@@ -873,7 +875,7 @@ func (cache *snapshotCache) deltaResponseForACK(cur ResourceSnapshot, ref any, w
 	if !ok {
 		return nil, false, nil
 	}
-	cache.deltaACKFastPath.Add(1)
+	cache.deltaACKsFromDiff.Add(1)
 	return resp, true, nil
 }
 

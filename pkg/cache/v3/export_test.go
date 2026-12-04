@@ -1,8 +1,8 @@
 package cache
 
-// DeltaFastPathHits returns how many times the delta watches of the cache took the ACK
-// fast path and the update fast path.
-func DeltaFastPathHits(c SnapshotCache) (ack, update int64) {
+// DeltaResponsesFromDiff returns how many ACKs and how many updates the cache checked with
+// a diff instead of a full comparison.
+func DeltaResponsesFromDiff(c SnapshotCache) (ack, update int64) {
 	cache := c.(*snapshotCache)
-	return cache.deltaACKFastPath.Load(), cache.deltaUpdateFastPath.Load()
+	return cache.deltaACKsFromDiff.Load(), cache.deltaUpdatesFromDiff.Load()
 }

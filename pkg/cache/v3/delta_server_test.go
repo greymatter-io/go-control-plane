@@ -69,7 +69,10 @@ func versionedCluster(name string, gen int) types.Resource {
 	return &cluster.Cluster{Name: name, AltStatName: strconv.Itoa(gen)}
 }
 
-func TestDeltaServerRespondsFromDiff(t *testing.T) {
+// TestDeltaServerSendsOnlyChangedResources runs a delta stream through the server while the
+// snapshot changes one cluster at a time with WithChanges. After the first response, each
+// response must send only the changed cluster.
+func TestDeltaServerSendsOnlyChangedResources(t *testing.T) {
 	const updates = 10
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -116,10 +119,6 @@ func TestDeltaServerRespondsFromDiff(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return snapshotCache.GetStatusInfo("n").GetNumDeltaWatches() == 1
 	}, streamTimeout, time.Millisecond)
-
-	ack, update := cache.DeltaResponsesFromDiff(snapshotCache)
-	assert.EqualValues(t, updates, update)
-	assert.EqualValues(t, updates+1, ack, "the cache must check each ACK, including the first, with a diff")
 
 	cancel()
 	select {

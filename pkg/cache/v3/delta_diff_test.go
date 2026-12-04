@@ -281,9 +281,8 @@ func TestDeltaUpdateFromDiffUsesChangedNames(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Len(t, got.updated, 2)
 	assert.Equal(t, []string{"r0003"}, got.removed)
-	ack, update := DeltaResponsesFromDiff(cache)
-	assert.EqualValues(t, 1, ack, "the cache checks one ACK with a diff: the ACK that settled the client")
-	assert.EqualValues(t, 1, update)
+	assert.EqualValues(t, 1, acksFromDiff(cache), "the cache checks one ACK with a diff: the ACK that settled the client")
+	assert.EqualValues(t, 1, updatesFromDiff(cache))
 }
 
 func TestDeltaUpdateFromDiffRemovalOnly(t *testing.T) {
@@ -304,7 +303,7 @@ func TestDeltaUpdateFromDiffRemovalOnly(t *testing.T) {
 	assert.Empty(t, got[0].updated)
 	assert.Nil(t, got[1], "a watch that does not name the deleted resource stays open")
 	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
-	_, update := DeltaResponsesFromDiff(cache)
+	update := updatesFromDiff(cache)
 	assert.EqualValues(t, 2, update)
 }
 
@@ -322,7 +321,7 @@ func TestDeltaUpdateFromDiffSendsNewlySubscribedName(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "later")
 	assert.Len(t, got.updated, 1)
-	_, update := DeltaResponsesFromDiff(cache)
+	update := updatesFromDiff(cache)
 	assert.EqualValues(t, 1, update)
 }
 
@@ -346,7 +345,7 @@ func TestDeltaDiffSharedAcrossNodes(t *testing.T) {
 	}
 
 	assert.Len(t, next.delta.diffs, 1, "the cache must compute the diff of one type one time")
-	_, update := DeltaResponsesFromDiff(cache)
+	update := updatesFromDiff(cache)
 	assert.EqualValues(t, nodes, update)
 }
 
@@ -416,14 +415,14 @@ func TestDeltaWatchNotReachedBySetSnapshotFallsBack(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, cache.SetSnapshot(ctx, "n", second), context.Canceled)
 	require.Nil(t, endpoints.real.drain(t))
-	_, before := DeltaResponsesFromDiff(cache)
+	before := updatesFromDiff(cache)
 
 	cancelBlocked()
 	third := build("3", 2, 2)
 	got := setSnapshot(t, cache, "n", third, endpoints)[0]
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "e")
-	_, after := DeltaResponsesFromDiff(cache)
+	after := updatesFromDiff(cache)
 	assert.Equal(t, before, after, "the endpoint watch is two snapshots behind, so the cache must compare all resources")
 }
 
@@ -583,8 +582,12 @@ func TestSnapshotChangedNamesRejectsForeignRef(t *testing.T) {
 
 // acksFromDiff returns the value of the deltaACKsFromDiff counter of the cache.
 func acksFromDiff(cache SnapshotCache) int64 {
-	ack, _ := DeltaResponsesFromDiff(cache)
-	return ack
+	return cache.(*snapshotCache).deltaACKsFromDiff.Load()
+}
+
+// updatesFromDiff returns the value of the deltaUpdatesFromDiff counter of the cache.
+func updatesFromDiff(cache SnapshotCache) int64 {
+	return cache.(*snapshotCache).deltaUpdatesFromDiff.Load()
 }
 
 // dropWatch cancels the open watch of the client, so that a later SetSnapshot does not
@@ -697,7 +700,7 @@ func TestDeltaACKOneSnapshotBehindOpensWatchWhenNothingChanged(t *testing.T) {
 	require.NoError(t, err)
 	got := setSnapshot(t, cache, "n", later, client)[0]
 	require.NotNil(t, got)
-	_, update := DeltaResponsesFromDiff(cache)
+	update := updatesFromDiff(cache)
 	assert.EqualValues(t, 1, update)
 }
 

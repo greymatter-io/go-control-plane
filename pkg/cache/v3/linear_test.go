@@ -782,6 +782,42 @@ func TestLinearDeltaResourceDelete(t *testing.T) {
 	verifyDeltaResponse(t, w, []resourceInfo{{"a", hashA}}, []string{"b"})
 }
 
+func TestLinearDeltaResubscribe(t *testing.T) {
+	c := NewLinearCache(testType)
+	a := &endpoint.ClusterLoadAssignment{ClusterName: "a"}
+	hashA := hashResource(t, a)
+	require.NoError(t, c.UpdateResource("a", a))
+	b := &endpoint.ClusterLoadAssignment{ClusterName: "b"}
+	hashB := hashResource(t, b)
+	require.NoError(t, c.UpdateResource("b", b))
+
+	req := &DeltaRequest{TypeUrl: testType, ResourceNamesSubscribe: []string{"a", "b"}}
+	sub := subFromDeltaRequest(req)
+	w := make(chan DeltaResponse, 1)
+	_, err := c.CreateDeltaWatch(req, sub, w)
+	require.NoError(t, err)
+	resp := verifyDeltaResponse(t, w, []resourceInfo{{"a", hashA}, {"b", hashB}}, nil)
+	sub.SetReturnedResources(resp.GetNextVersionMap())
+
+	// ACK without subscription changes: nothing to return
+	req = &DeltaRequest{TypeUrl: testType, ResponseNonce: "1"}
+	sub.UpdateResourceSubscriptions(req.GetResourceNamesSubscribe(), req.GetResourceNamesUnsubscribe())
+	w = make(chan DeltaResponse, 1)
+	cancel, err := c.CreateDeltaWatch(req, sub, w)
+	require.NoError(t, err)
+	mustBlockDelta(t, w)
+	cancel()
+
+	// The client dropped "a" and subscribes to it again before sending an unsubscription.
+	// "a" must be returned even though its version did not change.
+	req = &DeltaRequest{TypeUrl: testType, ResponseNonce: "1", ResourceNamesSubscribe: []string{"a"}}
+	sub.UpdateResourceSubscriptions(req.GetResourceNamesSubscribe(), req.GetResourceNamesUnsubscribe())
+	w = make(chan DeltaResponse, 1)
+	_, err = c.CreateDeltaWatch(req, sub, w)
+	require.NoError(t, err)
+	verifyDeltaResponse(t, w, []resourceInfo{{"a", hashA}}, nil)
+}
+
 func TestLinearDeltaMultiResourceUpdates(t *testing.T) {
 	c := NewLinearCache(testType)
 
@@ -1625,6 +1661,50 @@ func TestLinearDeltaPrefixSubscription(t *testing.T) {
 		require.NoError(t, c.UpdateResource("col/zone1/10.0.0.1", a1Updated))
 		verifyDeltaResponse(t, w, []resourceInfo{{"col/zone1/10.0.0.1", hashA1Updated}}, nil)
 	})
+	t.Run("resubscribing to a prefix resends matching resources", func(t *testing.T) {
+		c := NewLinearCache(testType, WithLogger(log.NewTestLogger(t)))
+		a1 := &endpoint.ClusterLoadAssignment{ClusterName: "col/zone1/10.0.0.1"}
+		hashA1 := hashResource(t, a1)
+		require.NoError(t, c.UpdateResource("col/zone1/10.0.0.1", a1))
+		a2 := &endpoint.ClusterLoadAssignment{ClusterName: "col/zone1/10.0.0.2"}
+		hashA2 := hashResource(t, a2)
+		require.NoError(t, c.UpdateResource("col/zone1/10.0.0.2", a2))
+		b := &endpoint.ClusterLoadAssignment{ClusterName: "other"}
+		hashB := hashResource(t, b)
+		require.NoError(t, c.UpdateResource("other", b))
+
+		req := &DeltaRequest{TypeUrl: testType, ResourceNamesSubscribe: []string{"col/zone1/*", "other"}}
+		sub := subFromDeltaRequest(req)
+		w := make(chan DeltaResponse, 1)
+		_, err := c.CreateDeltaWatch(req, sub, w)
+		require.NoError(t, err)
+		resp := verifyDeltaResponse(t, w, []resourceInfo{
+			{"col/zone1/10.0.0.1", hashA1},
+			{"col/zone1/10.0.0.2", hashA2},
+			{"other", hashB},
+		}, nil)
+		sub.SetReturnedResources(resp.GetNextVersionMap())
+
+		// ACK without subscription changes: nothing to return
+		req = &DeltaRequest{TypeUrl: testType, ResponseNonce: "1"}
+		sub.UpdateResourceSubscriptions(req.GetResourceNamesSubscribe(), req.GetResourceNamesUnsubscribe())
+		w = make(chan DeltaResponse, 1)
+		cancel, err := c.CreateDeltaWatch(req, sub, w)
+		require.NoError(t, err)
+		mustBlockDelta(t, w)
+		cancel()
+
+		// Subscribing to the prefix again resends the matching resources, not "other"
+		req = &DeltaRequest{TypeUrl: testType, ResponseNonce: "1", ResourceNamesSubscribe: []string{"col/zone1/*"}}
+		sub.UpdateResourceSubscriptions(req.GetResourceNamesSubscribe(), req.GetResourceNamesUnsubscribe())
+		w = make(chan DeltaResponse, 1)
+		_, err = c.CreateDeltaWatch(req, sub, w)
+		require.NoError(t, err)
+		verifyDeltaResponse(t, w, []resourceInfo{
+			{"col/zone1/10.0.0.1", hashA1},
+			{"col/zone1/10.0.0.2", hashA2},
+		}, nil)
+	})
 }
 
 func TestIsSubscribedTo(t *testing.T) {
@@ -1642,4 +1722,38 @@ func TestIsSubscribedTo(t *testing.T) {
 	assert.True(t, isSubscribedTo(subExact, "a"))
 	assert.False(t, isSubscribedTo(subExact, "c"))
 	assert.Empty(t, subExact.SubscribedPrefixes())
+}
+
+// TestLinearCancelAfterResponseKeepsWatchCount covers a named watch and a wildcard watch
+// that the cache removes when it sends a response. The server then calls the cancel
+// function of each watch. The cancel functions must not change NumCacheWatches.
+func TestLinearCancelAfterResponseKeepsWatchCount(t *testing.T) {
+	c := NewLinearCache(testType, WithInitialResources(map[string]types.Resource{"a": testResource("a")}))
+
+	// openWatch makes the client current with the cache, then opens a watch that the cache
+	// tracks.
+	openWatch := func(names []string) (<-chan Response, func()) {
+		w := make(chan Response, 1)
+		req := &Request{ResourceNames: names, TypeUrl: testType}
+		sub := subFromRequest(req)
+		_, err := c.CreateWatch(req, sub, w)
+		require.NoError(t, err)
+		updateFromSotwResponse(verifyResponse(t, w, "0", 1), &sub, req)
+		cancel, err := c.CreateWatch(req, sub, w)
+		require.NoError(t, err)
+		require.NotNil(t, cancel)
+		return w, cancel
+	}
+	named, cancelNamed := openWatch([]string{"a"})
+	wildcard, cancelWildcard := openWatch(nil)
+	checkTotalWatchCount(t, c, 2)
+
+	require.NoError(t, c.UpdateResource("a", testResource("a2")))
+	verifyResponse(t, named, "1", 1)
+	verifyResponse(t, wildcard, "1", 1)
+	checkTotalWatchCount(t, c, 0)
+
+	cancelNamed()
+	cancelWildcard()
+	checkTotalWatchCount(t, c, 0)
 }

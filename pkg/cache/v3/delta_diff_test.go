@@ -184,7 +184,7 @@ func TestReturnedSnapshotOfOtherTypeIsIgnored(t *testing.T) {
 
 			ch := make(chan DeltaResponse, 2)
 			req := &DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}
-			cancel, err := c.CreateDeltaWatch(req, sub, ch)
+			cancel, err := c.CreateDeltaWatch(t.Context(), req, sub, ch)
 			require.NoError(t, err)
 			t.Cleanup(cancel)
 			require.Empty(t, ch, "the client is up to date")
@@ -402,7 +402,7 @@ func TestDeltaWatchNotReachedBySetSnapshotFallsBack(t *testing.T) {
 
 	// The cluster watch has a channel that nobody reads.
 	blocked := stream.NewDeltaSubscription(nil, nil, maps.Clone(first.GetVersionMap(resource.ClusterType)), true)
-	cancelBlocked, err := cache.CreateDeltaWatch(
+	cancelBlocked, err := cache.CreateDeltaWatch(t.Context(),
 		&DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}, &blocked, make(chan DeltaResponse),
 	)
 	require.NoError(t, err)
@@ -772,7 +772,7 @@ func TestDeltaACKWithSubscribeChangeUsesFullComparison(t *testing.T) {
 			req := &DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}
 			tc.req(req)
 			before := acksFromDiff(cache)
-			cancel, err := cache.CreateDeltaWatch(req, &client.real.sub, client.real.ch)
+			cancel, err := cache.CreateDeltaWatch(t.Context(), req, &client.real.sub, client.real.ch)
 			require.NoError(t, err)
 			t.Cleanup(cancel)
 			client.reference.request(withVersionMap(t, base))

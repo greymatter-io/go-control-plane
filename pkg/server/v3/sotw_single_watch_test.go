@@ -41,7 +41,7 @@ func newRecordingWatcher() *recordingWatcher {
 	return &recordingWatcher{created: make(chan createdWatch, 16)}
 }
 
-func (w *recordingWatcher) CreateWatch(req *discovery.DiscoveryRequest, _ cache.Subscription, out chan cache.Response) (func(), error) {
+func (w *recordingWatcher) CreateWatch(_ context.Context, req *discovery.DiscoveryRequest, _ cache.Subscription, out chan cache.Response) (func(), error) {
 	w.mu.Lock()
 	w.counts++
 	w.mu.Unlock()
@@ -49,7 +49,7 @@ func (w *recordingWatcher) CreateWatch(req *discovery.DiscoveryRequest, _ cache.
 	return func() {}, nil
 }
 
-func (w *recordingWatcher) CreateDeltaWatch(*discovery.DeltaDiscoveryRequest, cache.Subscription, chan cache.DeltaResponse) (func(), error) {
+func (w *recordingWatcher) CreateDeltaWatch(context.Context, *discovery.DeltaDiscoveryRequest, cache.Subscription, chan cache.DeltaResponse) (func(), error) {
 	return func() {}, nil
 }
 

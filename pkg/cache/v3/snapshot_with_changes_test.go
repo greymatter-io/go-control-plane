@@ -195,7 +195,7 @@ func TestWithChangesDoesNotRetainParent(t *testing.T) {
 func openDeltaWatch(t *testing.T, c SnapshotCache, node string) {
 	t.Helper()
 	sub := stream.NewDeltaSubscription(nil, nil, nil, true)
-	_, err := c.CreateDeltaWatch(&DeltaRequest{Node: &core.Node{Id: node}, TypeUrl: resource.ClusterType}, &sub, make(chan DeltaResponse, 1))
+	_, err := c.CreateDeltaWatch(t.Context(), &DeltaRequest{Node: &core.Node{Id: node}, TypeUrl: resource.ClusterType}, &sub, make(chan DeltaResponse, 1))
 	require.NoError(t, err)
 }
 

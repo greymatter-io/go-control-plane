@@ -1,6 +1,7 @@
 package sotw
 
 import (
+	"context"
 	"reflect"
 
 	"google.golang.org/grpc/codes"
@@ -53,15 +54,20 @@ func (s *server) process(str stream.Stream, reqCh chan *discovery.DiscoveryReque
 		return s.processADS(&sw, reqCh)
 	}
 
+	// watchCtx ends when the server stops reading the response channels of the watches. The
+	// deferred cancel runs before the deferred shutdown, which cancels the watches.
+	watchCtx, cancelWatchCtx := context.WithCancel(str.Context())
+	defer cancelWatchCtx()
+
 	for {
 		var done bool
 		var err error
 		if len(sw.watches.responders) <= 1 {
 			// With at most one watch a native select is enough, which avoids
 			// building reflect select cases for the common single-type stream.
-			done, err = s.waitSingle(&sw, reqCh, defaultTypeURL)
+			done, err = s.waitSingle(watchCtx, &sw, reqCh, defaultTypeURL)
 		} else {
-			done, err = s.waitMulti(&sw, reqCh, defaultTypeURL)
+			done, err = s.waitMulti(watchCtx, &sw, reqCh, defaultTypeURL)
 		}
 		if done || err != nil {
 			return err
@@ -71,7 +77,9 @@ func (s *server) process(str stream.Stream, reqCh chan *discovery.DiscoveryReque
 
 // waitSingle waits for and handles one event on a stream with at most one watch.
 // It reports done when the stream ended without error.
-func (s *server) waitSingle(sw *streamWrapper, reqCh <-chan *discovery.DiscoveryRequest, defaultTypeURL string) (done bool, err error) {
+//
+//nolint:contextcheck // ctx is the watch context. The select uses the server context, and callbacks get the stream context.
+func (s *server) waitSingle(ctx context.Context, sw *streamWrapper, reqCh <-chan *discovery.DiscoveryRequest, defaultTypeURL string) (done bool, err error) {
 	// A nil channel blocks forever, so the response case never fires without a watch.
 	var response chan cache.Response
 	for _, w := range sw.watches.responders {
@@ -88,7 +96,7 @@ func (s *server) waitSingle(sw *streamWrapper, reqCh <-chan *discovery.Discovery
 		if !ok {
 			return true, nil
 		}
-		return false, s.handleRequest(sw, req, defaultTypeURL)
+		return false, s.handleRequest(ctx, sw, req, defaultTypeURL)
 	case res := <-response:
 		// A closed channel yields a nil res. The index a single watch has in the
 		// reflect layout is kept so the error message matches what reflect.Select reported.
@@ -98,7 +106,9 @@ func (s *server) waitSingle(sw *streamWrapper, reqCh <-chan *discovery.Discovery
 
 // waitMulti waits for and handles one event on a stream with any number of
 // watches. It reports done when the stream ended without error.
-func (s *server) waitMulti(sw *streamWrapper, reqCh <-chan *discovery.DiscoveryRequest, defaultTypeURL string) (done bool, err error) {
+//
+//nolint:contextcheck // ctx is the watch context. The select uses the server context, and callbacks get the stream context.
+func (s *server) waitMulti(ctx context.Context, sw *streamWrapper, reqCh <-chan *discovery.DiscoveryRequest, defaultTypeURL string) (done bool, err error) {
 	// Watches may have been added while the native path was waiting.
 	if sw.watches.stale {
 		sw.watches.recompute(s.ctx, reqCh)
@@ -119,7 +129,7 @@ func (s *server) waitMulti(sw *streamWrapper, reqCh <-chan *discovery.DiscoveryR
 			return true, nil
 		}
 		req := value.Interface().(*discovery.DiscoveryRequest)
-		if err := s.handleRequest(sw, req, defaultTypeURL); err != nil {
+		if err := s.handleRequest(ctx, sw, req, defaultTypeURL); err != nil {
 			return false, err
 		}
 		if sw.watches.stale {
@@ -153,7 +163,9 @@ func handleResponse(sw *streamWrapper, res cache.Response, index int) error {
 // handleRequest handles a request inbound on the stream: node handling, type URL
 // validation, callbacks, and (re-)creating the watch for the requested type.
 // A request carrying a stale nonce is ignored and leaves the existing watch untouched.
-func (s *server) handleRequest(sw *streamWrapper, req *discovery.DiscoveryRequest, defaultTypeURL string) error {
+//
+//nolint:contextcheck // ctx is the watch context. The select uses the server context, and callbacks get the stream context.
+func (s *server) handleRequest(ctx context.Context, sw *streamWrapper, req *discovery.DiscoveryRequest, defaultTypeURL string) error {
 	if req == nil {
 		s.opts.Logger.Debugf("[sotw] Rejecting empty request for stream %d", sw.ID)
 		return status.Errorf(codes.Unavailable, "empty request")
@@ -207,7 +219,7 @@ func (s *server) handleRequest(sw *streamWrapper, req *discovery.DiscoveryReques
 	}
 
 	responder := make(chan cache.Response, 1)
-	cancel, err := s.cache.CreateWatch(req, subscription, responder)
+	cancel, err := s.cache.CreateWatch(ctx, req, subscription, responder)
 	if err != nil {
 		s.opts.Logger.Warnf("[sotw] Watch rejected for type %s and stream %d", typeURL, sw.ID)
 		return err

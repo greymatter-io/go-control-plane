@@ -141,11 +141,11 @@ type lateWatcher struct {
 
 var _ cache.ConfigWatcher = (*lateWatcher)(nil)
 
-func (w *lateWatcher) CreateWatch(*cache.Request, cache.Subscription, chan cache.Response) (func(), error) {
+func (w *lateWatcher) CreateWatch(context.Context, *cache.Request, cache.Subscription, chan cache.Response) (func(), error) {
 	return nil, nil
 }
 
-func (w *lateWatcher) CreateDeltaWatch(req *cache.DeltaRequest, sub cache.Subscription, ch chan cache.DeltaResponse) (func(), error) {
+func (w *lateWatcher) CreateDeltaWatch(_ context.Context, req *cache.DeltaRequest, sub cache.Subscription, ch chan cache.DeltaResponse) (func(), error) {
 	w.mu.Lock()
 	call := w.calls
 	w.calls++
@@ -266,7 +266,7 @@ type recordingWatcher struct {
 	records []watchRecord
 }
 
-func (w *recordingWatcher) CreateDeltaWatch(req *cache.DeltaRequest, sub cache.Subscription, ch chan cache.DeltaResponse) (func(), error) {
+func (w *recordingWatcher) CreateDeltaWatch(ctx context.Context, req *cache.DeltaRequest, sub cache.Subscription, ch chan cache.DeltaResponse) (func(), error) {
 	// The server goroutine calls this method and sends responses, so the count is exact.
 	rec := watchRecord{
 		req: &discovery.DeltaDiscoveryRequest{
@@ -282,7 +282,7 @@ func (w *recordingWatcher) CreateDeltaWatch(req *cache.DeltaRequest, sub cache.S
 	w.mu.Lock()
 	w.records = append(w.records, rec)
 	w.mu.Unlock()
-	return w.ConfigWatcher.CreateDeltaWatch(req, sub, ch)
+	return w.ConfigWatcher.CreateDeltaWatch(ctx, req, sub, ch)
 }
 
 func (w *recordingWatcher) snapshotRecords() []watchRecord {
@@ -448,7 +448,7 @@ type forwardingWatcher struct {
 
 var _ cache.ConfigWatcher = (*forwardingWatcher)(nil)
 
-func (f *forwardingWatcher) CreateDeltaWatch(req *cache.DeltaRequest, sub cache.Subscription, ch chan cache.DeltaResponse) (func(), error) {
+func (f *forwardingWatcher) CreateDeltaWatch(ctx context.Context, req *cache.DeltaRequest, sub cache.Subscription, ch chan cache.DeltaResponse) (func(), error) {
 	f.mu.Lock()
 	f.calls++
 	call := f.calls
@@ -456,7 +456,7 @@ func (f *forwardingWatcher) CreateDeltaWatch(req *cache.DeltaRequest, sub cache.
 	f.mu.Unlock()
 
 	inner := make(chan cache.DeltaResponse, 1)
-	cancel, err := f.ConfigWatcher.CreateDeltaWatch(req, sub, inner)
+	cancel, err := f.ConfigWatcher.CreateDeltaWatch(ctx, req, sub, inner)
 	go func() {
 		select {
 		case resp := <-inner:

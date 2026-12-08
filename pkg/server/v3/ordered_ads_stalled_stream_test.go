@@ -307,7 +307,7 @@ func assertCacheNotBlocked(t *testing.T, sc cache.SnapshotCache, typeURL string)
 
 	assert.True(t, returnsWithin(func() {
 		req := &discovery.DiscoveryRequest{Node: &core.Node{Id: otherNode}, TypeUrl: typeURL}
-		_, err := sc.CreateWatch(req, stream.NewSotwSubscription(nil, true), make(chan cache.Response, 1))
+		_, err := sc.CreateWatch(t.Context(), req, stream.NewSotwSubscription(nil, true), make(chan cache.Response, 1))
 		assert.NoError(t, err)
 	}), "CreateWatch for another node blocked")
 }

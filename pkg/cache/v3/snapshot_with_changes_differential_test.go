@@ -104,7 +104,7 @@ func (c *deltaTestClient) request(t *testing.T, cache SnapshotCache, nack bool) 
 	if nack {
 		req.ErrorDetail = &rpcstatus.Status{Code: int32(codes.InvalidArgument), Message: "rejected"}
 	}
-	cancel, err := cache.CreateDeltaWatch(req, c.subscription(), c.ch)
+	cancel, err := cache.CreateDeltaWatch(t.Context(), req, c.subscription(), c.ch)
 	require.NoError(t, err)
 	c.cancel = cancel
 	c.open = true

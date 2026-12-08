@@ -40,7 +40,7 @@ type benchDeltaClient struct {
 func (c *benchDeltaClient) watch(b *testing.B, cache SnapshotCache) {
 	b.Helper()
 	// The delta server passes the subscription by value.
-	_, err := cache.CreateDeltaWatch(&DeltaRequest{Node: &core.Node{Id: c.node}, TypeUrl: resource.ClusterType, ResponseNonce: c.nonce}, c.sub, c.ch)
+	_, err := cache.CreateDeltaWatch(b.Context(), &DeltaRequest{Node: &core.Node{Id: c.node}, TypeUrl: resource.ClusterType, ResponseNonce: c.nonce}, c.sub, c.ch)
 	require.NoError(b, err)
 }
 

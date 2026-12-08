@@ -35,12 +35,12 @@ type benchWatcher struct {
 	responses map[string]cache.Response
 }
 
-func (w *benchWatcher) CreateWatch(req *discovery.DiscoveryRequest, _ cache.Subscription, out chan cache.Response) (func(), error) {
+func (w *benchWatcher) CreateWatch(_ context.Context, req *discovery.DiscoveryRequest, _ cache.Subscription, out chan cache.Response) (func(), error) {
 	out <- w.responses[req.GetTypeUrl()]
 	return func() {}, nil
 }
 
-func (w *benchWatcher) CreateDeltaWatch(*discovery.DeltaDiscoveryRequest, cache.Subscription, chan cache.DeltaResponse) (func(), error) {
+func (w *benchWatcher) CreateDeltaWatch(context.Context, *discovery.DeltaDiscoveryRequest, cache.Subscription, chan cache.DeltaResponse) (func(), error) {
 	return nil, errors.New("delta is not supported by benchWatcher")
 }
 

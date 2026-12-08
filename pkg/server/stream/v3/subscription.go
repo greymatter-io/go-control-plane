@@ -185,9 +185,10 @@ func (s *Subscription) updateResourceSubscriptions(subscribed, unsubscribed []st
 	for _, resource := range subscribed {
 		if resource == explicitWildcard {
 			s.wildcard = true
-			if resendSubscribed {
+			if resendSubscribed && len(s.returnedResources) > 0 {
 				// Wildcard "*" in resource_names_subscribe covers every resource, so all returned resources
 				// must be returned again.
+				s.ownReturnedResources()
 				for name := range s.returnedResources {
 					s.returnedResources[name] = ""
 				}
@@ -197,9 +198,10 @@ func (s *Subscription) updateResourceSubscriptions(subscribed, unsubscribed []st
 		if strings.HasSuffix(resource, globSuffix) {
 			prefix := strings.TrimSuffix(resource, "*")
 			s.subscribedPrefixes[prefix] = struct{}{}
-			if resendSubscribed {
+			if resendSubscribed && len(s.returnedResources) > 0 {
 				// A prefix in resource_names_subscribe covers every resource matching it, so those
 				// returned resources must be returned again.
+				s.ownReturnedResources()
 				for name := range s.returnedResources {
 					if strings.HasPrefix(name, prefix) {
 						s.returnedResources[name] = ""
@@ -214,6 +216,7 @@ func (s *Subscription) updateResourceSubscriptions(subscribed, unsubscribed []st
 			// even if the server believes the client already has their latest version, as the client
 			// may have dropped them before re-subscribing. See
 			// https://www.envoyproxy.io/docs/envoy/latest/api-docs/xds_protocol#subscribing-to-resources
+			s.ownReturnedResources()
 			s.returnedResources[resource] = ""
 		}
 	}

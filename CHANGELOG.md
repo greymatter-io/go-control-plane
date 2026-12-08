@@ -16,6 +16,7 @@
 - A type that embeds `stream.Subscription` now has the promoted method `ReturnedSnapshot`. If the type changes the returned resources without the `Subscription` methods, it must override `ReturnedSnapshot` or call `SetReturnedResources`
 - `RawDeltaResponse` now holds a `sync.Once`. Do not copy a `RawDeltaResponse` by value. Use a pointer
 - Two `Snapshot` values with the same resources are no longer equal with `reflect.DeepEqual` after the cache or `ConstructVersionMap` uses them, because each holds its own delta state
+- sotw streams that watch a single type URL no longer use `reflect.Select`, which reduces allocations for each response
 
 ### Fixed
 

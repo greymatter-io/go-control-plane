@@ -45,8 +45,8 @@ type benchHash struct{}
 
 func (benchHash) ID(node *core.Node) string { return node.GetId() }
 
-// benchStream is an ADS stream whose Send hands the response to the benchmark.
-type benchStream struct {
+// orderedADSBenchStream is an ADS stream whose Send hands the response to the benchmark.
+type orderedADSBenchStream struct {
 	grpc.ServerStream
 
 	ctx  context.Context
@@ -54,17 +54,17 @@ type benchStream struct {
 	sent chan *discovery.DiscoveryResponse
 }
 
-func newBenchStream(ctx context.Context, requests, responses int) *benchStream {
-	return &benchStream{
+func newBenchStream(ctx context.Context, requests, responses int) *orderedADSBenchStream {
+	return &orderedADSBenchStream{
 		ctx:  ctx,
 		recv: make(chan *discovery.DiscoveryRequest, requests),
 		sent: make(chan *discovery.DiscoveryResponse, responses),
 	}
 }
 
-func (s *benchStream) Context() context.Context { return s.ctx }
+func (s *orderedADSBenchStream) Context() context.Context { return s.ctx }
 
-func (s *benchStream) Send(resp *discovery.DiscoveryResponse) error {
+func (s *orderedADSBenchStream) Send(resp *discovery.DiscoveryResponse) error {
 	select {
 	case s.sent <- resp:
 		return nil
@@ -73,7 +73,7 @@ func (s *benchStream) Send(resp *discovery.DiscoveryResponse) error {
 	}
 }
 
-func (s *benchStream) Recv() (*discovery.DiscoveryRequest, error) {
+func (s *orderedADSBenchStream) Recv() (*discovery.DiscoveryRequest, error) {
 	select {
 	case req := <-s.recv:
 		return req, nil

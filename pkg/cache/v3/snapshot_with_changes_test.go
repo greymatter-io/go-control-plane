@@ -395,6 +395,37 @@ func TestWithChangesVersionOnly(t *testing.T) {
 	assert.Empty(t, got.removed)
 }
 
+func TestWithChangesSameVersionWithChanges(t *testing.T) {
+	c := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
+	parent, err := NewSnapshot("1", map[resource.Type][]types.Resource{
+		resource.ClusterType: {&cluster.Cluster{Name: "a"}, &cluster.Cluster{Name: "b"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, parent))
+	openDeltaWatch(t, c, fixtureNode) // Builds the VersionMap of the parent.
+
+	// Both clients are up to date with the parent, so their watches stay open.
+	sotw := make(chan Response, 1)
+	openSotwWatch(t, c, fixtureNode, resource.ClusterType, nil, sotw)
+	delta := newDeltaTestClient(fixtureNode, resource.ClusterType, nil, maps.Clone(parent.VersionMap[resource.ClusterType]))
+	delta.watch(t, c)
+	require.NotNil(t, delta.drain(t)) // The first request gets an empty response. Then the watch is open.
+	delta.watch(t, c)
+
+	// The ChangeSet has the version of the parent.
+	child, err := parent.WithChanges(map[resource.Type]ChangeSet{
+		resource.ClusterType: {Version: "1", Resources: []types.Resource{&cluster.Cluster{Name: "c"}}, Delete: []string{"b"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, child))
+
+	assert.Empty(t, sotw, "the state-of-the-world watch gets nothing for the same version")
+	got := delta.drain(t)
+	require.NotNil(t, got, "the delta watch gets the changes")
+	assert.Equal(t, []string{"c"}, slices.Collect(maps.Keys(got.updated)))
+	assert.Equal(t, []string{"b"}, got.removed)
+}
+
 func TestWithChangesSameNameInTwoTypes(t *testing.T) {
 	parent, err := NewSnapshot("1", map[resource.Type][]types.Resource{})
 	require.NoError(t, err)
@@ -712,14 +743,14 @@ func newDerivedFixtureOn(t *testing.T, c SnapshotCache) *derivedFixture {
 // it deletes "gone".
 func (f *derivedFixture) derive(t *testing.T) *Snapshot {
 	t.Helper()
-	child, err := f.parent.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: clusterChangeSet()})
+	child, err := f.parent.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: derivedClusterChangeSet()})
 	require.NoError(t, err)
 	return child
 }
 
-// clusterChangeSet returns the ChangeSet of Clusters that the derive method uses. The
+// derivedClusterChangeSet returns the ChangeSet of Clusters that the derive method uses. The
 // ChangeSet holds "changed" and "added" in Resources, and "gone" in Delete.
-func clusterChangeSet() ChangeSet {
+func derivedClusterChangeSet() ChangeSet {
 	return ChangeSet{
 		Version:   "2",
 		Resources: []types.Resource{&cluster.Cluster{Name: "changed", AltStatName: "new"}, &cluster.Cluster{Name: "added"}},
@@ -733,7 +764,7 @@ func clusterChangeSet() ChangeSet {
 func (f *derivedFixture) deriveSeveralTypes(t *testing.T) *Snapshot {
 	t.Helper()
 	child, err := f.parent.WithChanges(map[resource.Type]ChangeSet{
-		resource.ClusterType: clusterChangeSet(),
+		resource.ClusterType: derivedClusterChangeSet(),
 		resource.EndpointType: {
 			Version: "3",
 			Resources: []types.Resource{
@@ -1077,7 +1108,7 @@ func TestSetSnapshotDerivedDeltaResponses(t *testing.T) {
 
 			child := f.derive(t)
 			require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
-			require.NotNil(t, child.VersionMap, "SetSnapshot builds the version map from the parent's")
+			require.Equal(t, weak.Make(f.parent), child.origin.builtFrom, "SetSnapshot builds the VersionMap from the parent")
 
 			got := client.drain(t)
 			require.NotNil(t, got)

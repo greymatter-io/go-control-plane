@@ -115,7 +115,7 @@ Do not change a resource after you add it to a snapshot. Do not write to the `It
 - **A changed EDS Cluster on a state-of-the-world stream.** This rule works only when all of these conditions are true:
   - `ads` is true in `NewSnapshotCache`.
   - The server uses `sotw.WithOrderedADS`.
-  - The snapshot holds only the ClusterLoadAssignments that the client requests. The cache does not respond to a watch whose names omit a resource of the type.
+  - The snapshot of the node holds only the ClusterLoadAssignments that the client requests. This is true when the client sends its request, and also when you set the new snapshot. The cache does not respond to a request whose names omit a resource of the type.
 
   If a `ChangeSet` adds or updates an EDS Cluster whose ClusterLoadAssignment the client holds, also give `resource.EndpointType` a new `Version`. Otherwise Envoy keeps the Cluster warming until `initial_fetch_timeout` ends. If the Cluster watch is not open when you set the snapshot, the cache sends the ClusterLoadAssignment response first. Envoy then keeps the Cluster warming until the timeout, as for a snapshot from `NewSnapshot`.
 - **A changed EDS Cluster on a delta stream.** This API has no way to send the ClusterLoadAssignment again.

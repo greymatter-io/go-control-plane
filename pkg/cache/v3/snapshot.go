@@ -348,7 +348,9 @@ type ChangeSet struct {
 // that was changed in place. The cache uses these versions only when all of these
 // conditions are true:
 //   - You set the new snapshot with SetSnapshot on a node whose current snapshot is s.
-//   - The cache built the VersionMap of s. A delta watch on the node builds it.
+//   - The cache built the VersionMap of s. The cache builds the VersionMap when it creates
+//     a delta watch for the node. It also builds the VersionMap when you set s while the
+//     node has an open delta watch.
 //   - The Resources of every type in the new snapshot are unchanged since WithChanges
 //     returned.
 //
@@ -365,10 +367,17 @@ type ChangeSet struct {
 //   - A name occurs two times in Resources, or two times in ResourcesWithTTL.
 //   - A name is in both Resources and ResourcesWithTTL.
 //   - A name is in Delete and also in Resources or in ResourcesWithTTL.
+//   - A resource does not marshal.
 //
 // A name that occurs two times in Delete is valid. WithChanges checks the types in sorted
 // order of type URL, and the names in sorted order. So one input always gives the same
 // error. As with NewSnapshot, the caller must make sure that the resources are consistent.
+//
+// When you set a snapshot, a state-of-the-world watch gets a response only if the version
+// of its type differs from the version in the request. If a ChangeSet adds or updates an
+// EDS Cluster whose ClusterLoadAssignment the client holds, also give
+// resource.EndpointType a new Version. The "Update part of a snapshot" section of
+// docs/cache.md gives the conditions for this rule, and the other rules for callers.
 func (s *Snapshot) WithChanges(changes map[resource.Type]ChangeSet) (*Snapshot, error) {
 	if s == nil {
 		return nil, errors.New("nil snapshot")

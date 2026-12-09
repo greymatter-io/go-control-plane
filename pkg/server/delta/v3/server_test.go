@@ -329,7 +329,7 @@ func TestDeltaLateResponsesRaceWithSnapshotCache(t *testing.T) {
 			for k := range changesPerUpdate {
 				updates = append(updates, newCluster(name((i*7+k)%numNames), i))
 			}
-			next, err := current.WithChanges(resource.ClusterType, strconv.Itoa(i), updates, nil)
+			next, err := current.WithChanges(map[resource.Type]cache.ChangeSet{resource.ClusterType: {Version: strconv.Itoa(i), Resources: updates}})
 			if err == nil {
 				err = sc.SetSnapshot(ctx, nodeID, next)
 			}
@@ -537,7 +537,7 @@ func TestLateResponseFromForwardingWatcherDoesNotApplyInPlace(t *testing.T) {
 	s.request(t, &discovery.DeltaDiscoveryRequest{ResponseNonce: "1"})
 	eventually(func() bool { return f.watchCount() == 2 && sc.GetStatusInfo("n").GetNumDeltaWatches() == 1 })
 
-	second, err := first.WithChanges(resource.ClusterType, "2", []types.Resource{newCluster("c0", 1)}, nil)
+	second, err := first.WithChanges(map[resource.Type]cache.ChangeSet{resource.ClusterType: {Version: "2", Resources: []types.Resource{newCluster("c0", 1)}}})
 	require.NoError(t, err)
 	require.NoError(t, sc.SetSnapshot(ctx, "n", second))
 
@@ -553,7 +553,9 @@ func TestLateResponseFromForwardingWatcherDoesNotApplyInPlace(t *testing.T) {
 		defer close(done)
 		current := second
 		for i := 2; i < 400; i++ {
-			next, err := current.WithChanges(resource.ClusterType, strconv.Itoa(i+1), nil, []string{"absent"})
+			next, err := current.WithChanges(map[resource.Type]cache.ChangeSet{
+				resource.ClusterType: {Version: strconv.Itoa(i + 1), Delete: []string{"absent"}},
+			})
 			if err != nil {
 				t.Errorf("with changes: %v", err)
 				return
@@ -582,9 +584,9 @@ func TestLateResponseDoesNotBringBackUnsubscribedName(t *testing.T) {
 		resource.ClusterType: {newCluster("a", 0), newCluster("b", 0), newCluster("d", 0)},
 	})
 	require.NoError(t, err)
-	second, err := first.WithChanges(resource.ClusterType, "2", []types.Resource{newCluster("a", 1)}, nil)
+	second, err := first.WithChanges(map[resource.Type]cache.ChangeSet{resource.ClusterType: {Version: "2", Resources: []types.Resource{newCluster("a", 1)}}})
 	require.NoError(t, err)
-	third, err := second.WithChanges(resource.ClusterType, "3", []types.Resource{newCluster("a", 2)}, nil)
+	third, err := second.WithChanges(map[resource.Type]cache.ChangeSet{resource.ClusterType: {Version: "3", Resources: []types.Resource{newCluster("a", 2)}}})
 	require.NoError(t, err)
 
 	ctx := t.Context()

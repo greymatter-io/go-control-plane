@@ -85,7 +85,7 @@ func BenchmarkSnapshotCacheUpdate(b *testing.B) {
 		{
 			name: "with-changes",
 			next: func(current *Snapshot, _ []types.Resource, version string, _ []int, changed []types.Resource) (*Snapshot, error) {
-				return current.WithChanges(resource.ClusterType, version, changed, nil)
+				return current.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: {Version: version, Resources: changed}})
 			},
 		},
 	}
@@ -195,7 +195,7 @@ func benchFleetUpdate(b *testing.B, streams, n, snapshots int) {
 		}
 		version := strconv.Itoa(it)
 		for g, s := range current {
-			next, err := s.WithChanges(resource.ClusterType, version, changed, nil)
+			next, err := s.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: {Version: version, Resources: changed}})
 			require.NoError(b, err)
 			current[g] = next
 		}

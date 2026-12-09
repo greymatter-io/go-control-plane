@@ -289,14 +289,14 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 
 					switch mode := rng.Intn(10); {
 					case mode < 7:
-						next, err := cur.WithChanges(typ, versions[typ], update, del)
+						next, err := cur.WithChanges(map[resource.Type]ChangeSet{typ: {Version: versions[typ], Resources: update, Delete: del}})
 						require.NoError(t, err)
 						cur = next
 					case mode < 8:
 						// Set only the second derived snapshot. The first derived snapshot is not set.
-						mid, err := cur.WithChanges(typ, "mid", update, del)
+						mid, err := cur.WithChanges(map[resource.Type]ChangeSet{typ: {Version: "mid", Resources: update, Delete: del}})
 						require.NoError(t, err)
-						next, err := mid.WithChanges(typ, versions[typ], nil, nil)
+						next, err := mid.WithChanges(map[resource.Type]ChangeSet{typ: {Version: versions[typ]}})
 						require.NoError(t, err)
 						cur = next
 					default:
@@ -639,7 +639,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 			}
 		}
 		v := nextVersion()
-		next, err := n.head.WithChanges(typ, v, update, del)
+		next, err := n.head.WithChanges(map[resource.Type]ChangeSet{typ: {Version: v, Resources: update, Delete: del}})
 		require.NoError(t, err)
 		n.head = next
 		n.headState.versions[typ] = v

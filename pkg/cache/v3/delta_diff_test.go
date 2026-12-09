@@ -49,7 +49,7 @@ func TestDeltaResponseReturnedResourcesChanges(t *testing.T) {
 	require.NotNil(t, client.drain(t))
 	client.watch(t, c)
 
-	next, err := first.WithChanges(resource.ClusterType, "2", []types.Resource{diffResource(resource.ClusterType, "a", 1)}, []string{"b"})
+	next, err := first.WithChanges(clusterChanges("2", updateOf("a", 1), "b"))
 	require.NoError(t, err)
 	require.NoError(t, c.SetSnapshot(context.Background(), "n", next))
 
@@ -189,7 +189,7 @@ func TestReturnedSnapshotOfOtherTypeIsIgnored(t *testing.T) {
 			t.Cleanup(cancel)
 			require.Empty(t, ch, "the client is up to date")
 
-			next, err := first.WithChanges(resource.ClusterType, "2", []types.Resource{diffResource(resource.ClusterType, "a", 1)}, nil)
+			next, err := first.WithChanges(clusterChanges("2", updateOf("a", 1)))
 			require.NoError(t, err)
 			require.NoError(t, c.SetSnapshot(context.Background(), "n", next))
 
@@ -257,6 +257,11 @@ func updateOf(name string, gen int) []types.Resource {
 	return []types.Resource{diffResource(resource.ClusterType, name, gen)}
 }
 
+// clusterChanges returns the changes of the Cluster type for Snapshot.WithChanges.
+func clusterChanges(version string, update []types.Resource, del ...string) map[resource.Type]ChangeSet {
+	return map[resource.Type]ChangeSet{resource.ClusterType: {Version: version, Resources: update, Delete: del}}
+}
+
 func numberedNames(n int) []string {
 	names := make([]string, n)
 	for i := range names {
@@ -272,9 +277,9 @@ func TestDeltaUpdateFromDiffUsesChangedNames(t *testing.T) {
 	client := newDiffClient("n", resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 
-	next, err := base.WithChanges(resource.ClusterType, "2",
+	next, err := base.WithChanges(clusterChanges("2",
 		[]types.Resource{diffResource(resource.ClusterType, "r0001", 1), diffResource(resource.ClusterType, "r0002", 1)},
-		[]string{"r0003"})
+		"r0003"))
 	require.NoError(t, err)
 	got := setSnapshot(t, cache, "n", next, client)[0]
 
@@ -294,7 +299,7 @@ func TestDeltaUpdateFromDiffRemovalOnly(t *testing.T) {
 	subscribedToB.settled(t, cache, base)
 	notSubscribed.settled(t, cache, base)
 
-	next, err := base.WithChanges(resource.ClusterType, "2", nil, []string{"b"})
+	next, err := base.WithChanges(clusterChanges("2", nil, "b"))
 	require.NoError(t, err)
 	got := setSnapshot(t, cache, "n", next, subscribedToB, notSubscribed)
 
@@ -314,7 +319,7 @@ func TestDeltaUpdateFromDiffSendsNewlySubscribedName(t *testing.T) {
 	client := newDiffClient("n", resource.ClusterType, []string{"a", "later"}, nil)
 	client.settled(t, cache, base)
 
-	next, err := base.WithChanges(resource.ClusterType, "2", updateOf("later", 0), nil)
+	next, err := base.WithChanges(clusterChanges("2", updateOf("later", 0)))
 	require.NoError(t, err)
 	got := setSnapshot(t, cache, "n", next, client)[0]
 
@@ -337,7 +342,7 @@ func TestDeltaDiffSharedAcrossNodes(t *testing.T) {
 		clients[i].settled(t, cache, prev)
 	}
 
-	next, err := prev.WithChanges(resource.ClusterType, "2", updateOf("r0001", 1), []string{"r0002"})
+	next, err := prev.WithChanges(clusterChanges("2", updateOf("r0001", 1), "r0002"))
 	require.NoError(t, err)
 	for i, c := range clients {
 		got := setSnapshot(t, cache, c.real.node, next, c)[0]
@@ -433,7 +438,7 @@ func TestDeltaChangesIgnoredWhenResourcesEditedAfterWithChanges(t *testing.T) {
 	client := newDiffClient("n", resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 
-	next, err := base.WithChanges(resource.ClusterType, "2", updateOf("a", 1), nil)
+	next, err := base.WithChanges(clusterChanges("2", updateOf("a", 1)))
 	require.NoError(t, err)
 	withExtraCluster(next)
 
@@ -468,7 +473,7 @@ func TestDeltaStructCopyMatrix(t *testing.T) {
 			fresh := newDiffClient("x", resource.ClusterType, nil, nil)
 			fresh.request(t, cache, nil)
 
-			orig, err := parent.WithChanges(resource.ClusterType, "2", updateOf("a", 1), []string{"c"})
+			orig, err := parent.WithChanges(clusterChanges("2", updateOf("a", 1), "c"))
 			require.NoError(t, err)
 			if mapBuilt {
 				require.NoError(t, orig.ConstructVersionMap())
@@ -521,7 +526,7 @@ func TestDeltaSameSnapshotSetAgainNoDiff(t *testing.T) {
 func TestSnapshotChangedNames(t *testing.T) {
 	base := clusterSnapshot(t, "1", "a", "b", "c")
 	require.NoError(t, base.ConstructVersionMap())
-	derived, err := base.WithChanges(resource.ClusterType, "2", updateOf("a", 1), []string{"c", "c"})
+	derived, err := base.WithChanges(clusterChanges("2", updateOf("a", 1), "c", "c"))
 	require.NoError(t, err)
 	derived.buildVersionMapFromParent(base)
 	require.Equal(t, weak.Make(base), derived.origin.builtFrom, "the VersionMap of derived must come from base")
@@ -537,6 +542,7 @@ func TestSnapshotChangedNames(t *testing.T) {
 	}{
 		{name: "changes of the changed type", next: derived, prev: base, typeURL: resource.ClusterType, want: []string{"a", "c"}, ok: true},
 		{name: "changes of another type", next: derived, prev: base, typeURL: resource.EndpointType, want: []string{}, ok: true},
+		{name: "changes of an unknown type", next: derived, prev: base, typeURL: unknownTypeURL, want: []string{}, ok: true},
 		{name: "compare VersionMaps", next: rebuilt, prev: base, typeURL: resource.ClusterType, want: []string{"c", "d"}, ok: true},
 		{name: "same snapshot", next: base, prev: base, typeURL: resource.ClusterType},
 		{name: "nil prev", next: base, typeURL: resource.ClusterType},
@@ -658,7 +664,7 @@ func TestDeltaACKOneSnapshotBehindUsesDiff(t *testing.T) {
 	client.settled(t, cache, base)
 	client.dropWatch()
 
-	next, err := base.WithChanges(resource.ClusterType, "2", updateOf("r0001", 1), []string{"r0002"})
+	next, err := base.WithChanges(clusterChanges("2", updateOf("r0001", 1), "r0002"))
 	require.NoError(t, err)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
 
@@ -684,7 +690,7 @@ func TestDeltaACKOneSnapshotBehindOpensWatchWhenNothingChanged(t *testing.T) {
 	client.settled(t, cache, base)
 	client.dropWatch()
 
-	next, err := base.WithChanges(resource.ClusterType, "2", updateOf("b", 1), nil)
+	next, err := base.WithChanges(clusterChanges("2", updateOf("b", 1)))
 	require.NoError(t, err)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
 
@@ -696,7 +702,7 @@ func TestDeltaACKOneSnapshotBehindOpensWatchWhenNothingChanged(t *testing.T) {
 
 	// The watch holds the returned snapshot of next, so the cache answers the next update
 	// from a diff.
-	later, err := next.WithChanges(resource.ClusterType, "3", updateOf("a", 1), nil)
+	later, err := next.WithChanges(clusterChanges("3", updateOf("a", 1)))
 	require.NoError(t, err)
 	got := setSnapshot(t, cache, "n", later, client)[0]
 	require.NotNil(t, got)
@@ -716,13 +722,13 @@ func TestDeltaACKTwoSnapshotsBehindMatchesReference(t *testing.T) {
 	client.settled(t, cache, base)
 	client.dropWatch()
 
-	middle, err := base.WithChanges(resource.ClusterType, "2", updateOf("r0001", 1), []string{"r0002"})
+	middle, err := base.WithChanges(clusterChanges("2", updateOf("r0001", 1), "r0002"))
 	require.NoError(t, err)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", middle))
 	// The second change reverts r0001 and changes r0003.
-	last, err := middle.WithChanges(resource.ClusterType, "3", []types.Resource{
+	last, err := middle.WithChanges(clusterChanges("3", []types.Resource{
 		diffResource(resource.ClusterType, "r0001", 0), diffResource(resource.ClusterType, "r0003", 1),
-	}, nil)
+	}))
 	require.NoError(t, err)
 	require.NoError(t, cache.SetSnapshot(context.Background(), "n", last))
 
@@ -820,7 +826,7 @@ func TestDeltaNACKFollowsACKRules(t *testing.T) {
 
 	t.Run("one snapshot behind", func(t *testing.T) {
 		client.dropWatch()
-		next, err := base.WithChanges(resource.ClusterType, "2", updateOf("r0001", 1), nil)
+		next, err := base.WithChanges(clusterChanges("2", updateOf("r0001", 1)))
 		require.NoError(t, err)
 		require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
 
@@ -843,7 +849,7 @@ func TestDeltaACKAfterPrevCollectedFallsBack(t *testing.T) {
 		client.dropWatch()
 
 		var err error
-		next, err = base.WithChanges(resource.ClusterType, "2", updateOf("r0001", 1), nil)
+		next, err = base.WithChanges(clusterChanges("2", updateOf("r0001", 1)))
 		require.NoError(t, err)
 		gone = weak.Make(base)
 	}()

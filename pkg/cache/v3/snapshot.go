@@ -347,13 +347,14 @@ type ChangeSet struct {
 // resources keep the delta versions of s. Thus, delta clients do not receive a resource
 // that was changed in place. The cache uses these versions only when all of these
 // conditions are true:
-//   - The changes are for one type.
 //   - You set the new snapshot with SetSnapshot on a node whose current snapshot is s.
 //   - The cache built the VersionMap of s. A delta watch on the node builds it.
-//   - The Resources of the new snapshot are unchanged since WithChanges returned.
+//   - The Resources of every type in the new snapshot are unchanged since WithChanges
+//     returned.
 //
-// If a condition is false, the cache builds the VersionMap from all resources, as it
-// does for a snapshot from NewSnapshot.
+// If a condition is false, the cache builds the VersionMap from all resources of all
+// types, as it does for a snapshot from NewSnapshot. It never builds the VersionMap from s
+// for only some of the types.
 //
 // WithChanges returns an error in these cases:
 //   - s is nil.
@@ -706,13 +707,12 @@ func (s *Snapshot) ConstructVersionMap() error {
 
 // buildVersionMapFromParent builds the VersionMap of s from the VersionMap of prev.
 // Then the cache marshals and hashes only the resources that WithChanges updated in s.
-// The work is linear in the number of resources of the changed type.
+// The work is linear in the number of resources of each changed type.
 //
 // The function does this only when all of these conditions are true:
 //   - s is from WithChanges, and prev is the parent of s.
-//   - WithChanges changed one type.
 //   - The cache built the VersionMap of prev.
-//   - The Resources of s are unchanged since WithChanges returned. For the changed
+//   - The Resources of s are unchanged since WithChanges returned. For each changed
 //     type, the Items map and Version are the ones that WithChanges recorded. For each
 //     other type, the Items map and Version are the same as in prev.
 //
@@ -731,7 +731,7 @@ func (s *Snapshot) buildVersionMapFromParent(prev *Snapshot) {
 		return
 	}
 	changes := s.changes
-	if changes.parent.Value() != prev || changes.numChangedTypes() != 1 {
+	if changes.parent.Value() != prev {
 		return
 	}
 	for i := range s.Resources {
@@ -766,23 +766,12 @@ func (s *Snapshot) buildVersionMapFromParent(prev *Snapshot) {
 	// Keep only the marshaled bytes of the updated resources, as the full build does for
 	// the resources that it hashes. The cache marshals other resources when a response
 	// needs them. tc.marshaled does not change, so s can share it.
-	s.marshaled = make(map[string]map[string][]byte, changes.numChangedTypes())
+	s.marshaled = make(map[string]map[string][]byte)
 	for _, tc := range changes.byIndex {
 		if tc != nil {
 			s.marshaled[tc.typeURL] = tc.marshaled
 		}
 	}
-}
-
-// numChangedTypes returns the number of types that the changes hold.
-func (c *snapshotChanges) numChangedTypes() int {
-	n := 0
-	for _, tc := range c.byIndex {
-		if tc != nil {
-			n++
-		}
-	}
-	return n
 }
 
 // versionsFrom builds the delta versions of the type of tc from the versions that prev

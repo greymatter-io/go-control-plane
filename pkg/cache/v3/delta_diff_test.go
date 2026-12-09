@@ -566,6 +566,40 @@ func TestSnapshotChangedNames(t *testing.T) {
 	}
 }
 
+func TestSnapshotChangedNamesForSeveralTypes(t *testing.T) {
+	base, err := NewSnapshot("1", map[resource.Type][]types.Resource{
+		resource.ClusterType:  {diffResource(resource.ClusterType, "a", 0), diffResource(resource.ClusterType, "b", 0), diffResource(resource.ClusterType, "c", 0)},
+		resource.EndpointType: {diffResource(resource.EndpointType, "x", 0), diffResource(resource.EndpointType, "y", 0)},
+	})
+	require.NoError(t, err)
+	require.NoError(t, base.ConstructVersionMap())
+	derived, err := base.WithChanges(map[resource.Type]ChangeSet{
+		resource.ClusterType:  {Version: "2", Resources: updateOf("a", 1), Delete: []string{"c"}},
+		resource.EndpointType: {Version: "2", Resources: []types.Resource{diffResource(resource.EndpointType, "x", 1)}, Delete: []string{"y"}},
+	})
+	require.NoError(t, err)
+	derived.buildVersionMapFromParent(base)
+	require.Equal(t, weak.Make(base), derived.origin.builtFrom, "the VersionMap of derived must come from base")
+
+	tests := []struct {
+		name    string
+		typeURL string
+		want    []string
+	}{
+		{name: "first changed type", typeURL: resource.ClusterType, want: []string{"a", "c"}},
+		{name: "second changed type", typeURL: resource.EndpointType, want: []string{"x", "y"}},
+		{name: "unchanged type", typeURL: resource.RouteType, want: []string{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := derived.changedNames(derived.deltaRef(), base, base.deltaRef(), tc.typeURL)
+			assert.True(t, ok)
+			assert.NotNil(t, got)
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
+}
+
 func TestSnapshotChangedNamesRejectsForeignRef(t *testing.T) {
 	base := clusterSnapshot(t, "1", "a", "b")
 	next := clusterSnapshot(t, "2", "a")

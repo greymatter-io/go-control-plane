@@ -85,7 +85,7 @@ func BenchmarkSnapshotCacheUpdate(b *testing.B) {
 		{
 			name: "with-changes",
 			next: func(current *Snapshot, _ []types.Resource, version string, _ []int, changed []types.Resource) (*Snapshot, error) {
-				return current.WithChanges(resource.ClusterType, version, changed, nil)
+				return current.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: {Version: version, Resources: changed}})
 			},
 		},
 	}
@@ -195,7 +195,7 @@ func benchFleetUpdate(b *testing.B, streams, n, snapshots int) {
 		}
 		version := strconv.Itoa(it)
 		for g, s := range current {
-			next, err := s.WithChanges(resource.ClusterType, version, changed, nil)
+			next, err := s.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: {Version: version, Resources: changed}})
 			require.NoError(b, err)
 			current[g] = next
 		}
@@ -206,5 +206,32 @@ func benchFleetUpdate(b *testing.B, streams, n, snapshots int) {
 			cl.recv(b, benchChangedPerUpdate)
 			cl.watch(b, c)
 		}
+	}
+}
+
+// BenchmarkDeltaScanWildcard measures one scan of a wildcard delta client that holds no
+// resources, over a snapshot of n Clusters. The cache holds no marshaled bytes, so the scan
+// builds each cached resource without reuse.
+func BenchmarkDeltaScanWildcard(b *testing.B) {
+	for _, n := range []int{50000} {
+		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
+			res := make([]types.Resource, n)
+			for i := range res {
+				res[i] = benchCluster(i, 0)
+			}
+			snapshot, err := NewSnapshot("0", map[resource.Type][]types.Resource{resource.ClusterType: res})
+			require.NoError(b, err)
+			require.NoError(b, snapshot.ConstructVersionMap())
+			sub := stream.NewDeltaSubscription(nil, nil, nil, true)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				scan := scanDelta(snapshot, resource.ClusterType, sub)
+				if len(scan.resources) != n {
+					b.Fatalf("got %d resources, want %d", len(scan.resources), n)
+				}
+			}
+		})
 	}
 }

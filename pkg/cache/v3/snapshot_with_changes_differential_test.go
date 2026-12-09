@@ -213,7 +213,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 				versions := map[string]string{resource.ClusterType: "0", resource.EndpointType: "0"}
 				for i := range names {
 					for _, typ := range typeURLs {
-						name := fmt.Sprintf("r%02d", i)
+						name := numberedName(i)
 						state[typ][name] = diffResource(typ, name, 0)
 					}
 				}
@@ -230,7 +230,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 				newClients := func() []*deltaTestClient {
 					return []*deltaTestClient{
 						newDeltaTestClient(node, resource.ClusterType, nil, nil),
-						newDeltaTestClient(node, resource.ClusterType, []string{"r01", "r02", "r05", "zz"}, nil),
+						newDeltaTestClient(node, resource.ClusterType, []string{numberedName(1), numberedName(2), numberedName(5), absentName}, nil),
 						newDeltaTestClient(node, resource.EndpointType, nil, nil),
 					}
 				}
@@ -253,6 +253,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 				require.NoError(t, rebuilt.SetSnapshot(context.Background(), node, scratch()))
 				rewatch()
 				compare(-1)
+				fromParentSeveralTypes := 0
 
 				for step := range steps {
 					// Some clients do not receive every snapshot, so the cache must respond to older versions.
@@ -261,48 +262,74 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 						compare(step)
 					}
 
-					typ := typeURLs[rng.Intn(2)]
-					var update []types.Resource
-					var del []string
-					seen := map[string]bool{}
-					for range rng.Intn(4) {
-						name := fmt.Sprintf("r%02d", rng.Intn(names+10))
-						if seen[name] {
-							continue
+					// One or two types change in one call.
+					changedTypes := typeURLs
+					if rng.Intn(2) == 0 {
+						changedTypes = []string{typeURLs[rng.Intn(2)]}
+					}
+					changes := map[resource.Type]ChangeSet{}
+					for _, typ := range changedTypes {
+						var update []types.Resource
+						var del []string
+						seen := map[string]bool{}
+						for range rng.Intn(4) {
+							name := numberedName(rng.Intn(names + 10))
+							if seen[name] {
+								continue
+							}
+							seen[name] = true
+							// The same generation gives byte-identical content.
+							update = append(update, diffResource(typ, name, rng.Intn(3)))
 						}
-						seen[name] = true
-						// The same generation gives byte-identical content.
-						update = append(update, diffResource(typ, name, rng.Intn(3)))
-					}
-					for range rng.Intn(3) {
-						if name := fmt.Sprintf("r%02d", rng.Intn(names+10)); !seen[name] {
-							del = append(del, name)
+						for range rng.Intn(3) {
+							if name := numberedName(rng.Intn(names + 10)); !seen[name] {
+								del = append(del, name)
+							}
 						}
-					}
-					versions[typ] = strconv.Itoa(step + 1)
-					for _, r := range update {
-						state[typ][GetResourceName(r)] = r
-					}
-					for _, name := range del {
-						delete(state[typ], name)
+						versions[typ] = strconv.Itoa(step + 1)
+						for _, r := range update {
+							state[typ][GetResourceName(r)] = r
+						}
+						for _, name := range del {
+							delete(state[typ], name)
+						}
+						changes[typ] = ChangeSet{Version: versions[typ], Resources: update, Delete: del}
 					}
 
+					// Each step sets cur on the node. So the cache builds the VersionMap of a derived
+					// snapshot from its parent when the parent has a VersionMap.
+					parent := cur
+					wantFromParent := false
 					switch mode := rng.Intn(10); {
 					case mode < 7:
-						next, err := cur.WithChanges(typ, versions[typ], update, del)
+						next, err := cur.WithChanges(changes)
 						require.NoError(t, err)
 						cur = next
+						wantFromParent = parent.VersionMap != nil
 					case mode < 8:
 						// Set only the second derived snapshot. The first derived snapshot is not set.
-						mid, err := cur.WithChanges(typ, "mid", update, del)
+						midChanges := map[resource.Type]ChangeSet{}
+						versionOnly := map[resource.Type]ChangeSet{}
+						for typ, change := range changes {
+							change.Version = "mid"
+							midChanges[typ] = change
+							versionOnly[typ] = ChangeSet{Version: versions[typ]}
+						}
+						mid, err := cur.WithChanges(midChanges)
 						require.NoError(t, err)
-						next, err := mid.WithChanges(typ, versions[typ], nil, nil)
+						next, err := mid.WithChanges(versionOnly)
 						require.NoError(t, err)
 						cur = next
 					default:
 						cur = scratch()
 					}
 					require.NoError(t, derived.SetSnapshot(context.Background(), node, cur))
+					if wantFromParent {
+						require.True(t, builtFromParent(cur, parent), "seed %d step %d: the VersionMap comes from the parent", seed, step)
+						if len(changes) > 1 {
+							fromParentSeveralTypes++
+						}
+					}
 					require.NoError(t, rebuilt.SetSnapshot(context.Background(), node, scratch()))
 					compare(step)
 
@@ -311,6 +338,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 						require.True(t, reflect.DeepEqual(freshVersionMap(t, cur), cur.VersionMap), "seed %d step %d", seed, step)
 					}
 				}
+				require.Positive(t, fromParentSeveralTypes, "seed %d: no derived snapshot of several types took the parent path", seed)
 			}
 		})
 	}
@@ -468,7 +496,6 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 	}
 	cache := NewSnapshotCache(rng.Intn(2) == 0, IDHash{}, log.NewTestLogger(t), opts...)
 
-	name := func(i int) string { return fmt.Sprintf("r%02d", i) }
 	version := 0
 	nextVersion := func() string {
 		version++
@@ -482,7 +509,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 			st.gens[typ] = map[string]int{}
 			st.versions[typ] = "0"
 			for range 6 {
-				st.gens[typ][name(rng.Intn(names))] = rng.Intn(3)
+				st.gens[typ][numberedName(rng.Intn(names))] = rng.Intn(3)
 			}
 		}
 		nodes[i] = &diffNode{id: fmt.Sprintf("n%d", i), headState: st}
@@ -513,7 +540,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 	subscriptionNames := func() []string {
 		var out []string
 		for range rng.Intn(4) {
-			out = append(out, name(rng.Intn(names)))
+			out = append(out, numberedName(rng.Intn(names)))
 		}
 		return out
 	}
@@ -526,11 +553,11 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 		case 1:
 			subscribed = []string{"*"}
 		case 2:
-			subscribed = append([]string{name(rng.Intn(names))}, subscriptionNames()...)
+			subscribed = append([]string{numberedName(rng.Intn(names))}, subscriptionNames()...)
 		case 3: // Wildcard and an explicit name.
-			subscribed = append([]string{"*", name(rng.Intn(names))}, subscriptionNames()...)
+			subscribed = append([]string{"*", numberedName(rng.Intn(names))}, subscriptionNames()...)
 		default:
-			subscribed = append([]string{name(rng.Intn(names)), absentName}, subscriptionNames()...)
+			subscribed = append([]string{numberedName(rng.Intn(names)), absentName}, subscriptionNames()...)
 		}
 		// Some clients start with versions from an earlier connection.
 		var initial map[string]string
@@ -545,7 +572,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 					}
 				}
 			}
-			initial[name(rng.Intn(names))] = staleVersion
+			initial[numberedName(rng.Intn(names))] = staleVersion
 			initial[goneName] = staleVersion
 		}
 		c := newDiffClient(n.id, typ, subscribed, initial)
@@ -587,9 +614,30 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 		}
 	}
 
+	// fromParentSeveralTypes counts the heads that change several types and get their
+	// VersionMap from their parent.
+	fromParentSeveralTypes := 0
+
 	// set gives the head snapshot of the node to the cache and to the reference model.
 	set := func(n *diffNode) {
+		// The cache builds the VersionMap of a derived head from the snapshot that it holds for
+		// the node, when that snapshot is the parent and has a VersionMap.
+		prev := n.set
+		fromParent := prev != nil && prev.VersionMap != nil && n.head.VersionMap == nil &&
+			n.head.changes != nil && n.head.changes.parent.Value() == prev
 		require.NoError(t, cache.SetSnapshot(ctx, n.id, n.head))
+		if fromParent {
+			require.True(t, builtFromParent(n.head, prev), "seed %d: the VersionMap of the head comes from its parent", seed)
+			changedTypes := 0
+			for _, tc := range n.head.changes.byIndex {
+				if tc != nil {
+					changedTypes++
+				}
+			}
+			if changedTypes > 1 {
+				fromParentSeveralTypes++
+			}
+		}
 		n.set, n.setState = n.head, n.headState.clone()
 		n.reference = n.setState.build(t)
 		for _, c := range clients {
@@ -608,42 +656,50 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 	// selects the changes.
 	derive := func(n *diffNode, kind deriveKind) {
 		ensureHead(n)
-		typ := typeURLs[rng.Intn(len(typeURLs))]
-		var update []types.Resource
-		var del []string
-		seen := map[string]bool{}
-		if kind == deriveUpdatesAndDeletes || kind == deriveUpdatesOnly || kind == deriveDuplicateDeletes {
-			for range rng.Intn(4) {
-				nm := name(rng.Intn(names))
-				if seen[nm] {
-					continue
-				}
-				seen[nm] = true
-				gen := rng.Intn(3)
-				update = append(update, diffResource(typ, nm, gen))
-				n.headState.gens[typ][nm] = gen
-			}
+		// One or two types change in one call.
+		changedTypes := typeURLs
+		if rng.Intn(2) == 0 {
+			changedTypes = []string{typeURLs[rng.Intn(len(typeURLs))]}
 		}
-		if kind == deriveUpdatesAndDeletes || kind == deriveDeletesOnly || kind == deriveDuplicateDeletes {
-			for range 1 + rng.Intn(3) {
-				nm := name(rng.Intn(names))
-				if seen[nm] {
-					continue
+		changes := map[resource.Type]ChangeSet{}
+		for _, typ := range changedTypes {
+			var update []types.Resource
+			var del []string
+			seen := map[string]bool{}
+			if kind == deriveUpdatesAndDeletes || kind == deriveUpdatesOnly || kind == deriveDuplicateDeletes {
+				for range rng.Intn(4) {
+					nm := numberedName(rng.Intn(names))
+					if seen[nm] {
+						continue
+					}
+					seen[nm] = true
+					gen := rng.Intn(3)
+					update = append(update, diffResource(typ, nm, gen))
+					n.headState.gens[typ][nm] = gen
 				}
-				del = append(del, nm)
-				if kind == deriveDuplicateDeletes {
-					// A name twice in the deletes.
+			}
+			if kind == deriveUpdatesAndDeletes || kind == deriveDeletesOnly || kind == deriveDuplicateDeletes {
+				for range 1 + rng.Intn(3) {
+					nm := numberedName(rng.Intn(names))
+					if seen[nm] {
+						continue
+					}
 					del = append(del, nm)
+					if kind == deriveDuplicateDeletes {
+						// A name twice in the deletes.
+						del = append(del, nm)
+					}
+					delete(n.headState.gens[typ], nm)
 				}
-				delete(n.headState.gens[typ], nm)
 			}
+			v := nextVersion()
+			changes[typ] = ChangeSet{Version: v, Resources: update, Delete: del}
+			n.headState.versions[typ] = v
+			logf("derive %s %s update %d delete %v kind %d", n.id, shortType(typ), len(update), del, kind)
 		}
-		v := nextVersion()
-		next, err := n.head.WithChanges(typ, v, update, del)
+		next, err := n.head.WithChanges(changes)
 		require.NoError(t, err)
 		n.head = next
-		n.headState.versions[typ] = v
-		logf("derive %s %s update %d delete %v kind %d", n.id, shortType(typ), len(update), del, kind)
 	}
 
 	for range 5 {
@@ -731,4 +787,5 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 		}
 		settle(op)
 	}
+	require.Positive(t, fromParentSeveralTypes, "seed %d: no derived head of several types took the parent path", seed)
 }

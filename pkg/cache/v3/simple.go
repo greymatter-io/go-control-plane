@@ -305,10 +305,10 @@ func (cache *snapshotCache) SetSnapshot(ctx context.Context, node string, snapsh
 			next.keepMarshaled = true
 		}
 		// If WithChanges derived next from prev, build the VersionMap of next from the
-		// VersionMap of prev. With the reuse option, any other snapshot can inherit the
-		// versions of unchanged objects from prev.
-		next.buildVersionMapFromParent(prev)
-		if cache.reuseUnchangedResources {
+		// VersionMap of prev. With the reuse option, a snapshot that this build does not
+		// cover inherits the versions of unchanged objects from prev.
+		built := next.buildVersionMapFromParent(prev)
+		if cache.reuseUnchangedResources && !built {
 			next.inheritVersions(prev)
 		}
 	}
@@ -917,9 +917,9 @@ func (d deltaScan) empty() bool {
 // deltaScanner holds the inputs of the per-name rules of a delta scan. Its methods do not
 // write to these maps.
 type deltaScanner struct {
-	// snapshot is the snapshot as a *Snapshot, or nil. It provides marshaled resources.
-	snapshot   *Snapshot
-	typeURL    string
+	// marshaled holds the encoded bytes of the resources of the type, by name. It is nil
+	// when the snapshot is not a *Snapshot or does not own its VersionMap.
+	marshaled  map[string][]byte
 	version    string
 	resources  map[string]types.ResourceWithTTL
 	versionMap map[string]string
@@ -929,10 +929,12 @@ type deltaScanner struct {
 }
 
 func newDeltaScanner(snapshot ResourceSnapshot, typeURL string, sub Subscription) deltaScanner {
-	s, _ := snapshot.(*Snapshot)
+	var marshaled map[string][]byte
+	if s, ok := snapshot.(*Snapshot); ok && s != nil {
+		marshaled = s.marshaledOfType(typeURL)
+	}
 	return deltaScanner{
-		snapshot:   s,
-		typeURL:    typeURL,
+		marshaled:  marshaled,
 		version:    snapshot.GetVersion(typeURL),
 		resources:  snapshot.GetResourcesAndTTL(typeURL),
 		versionMap: snapshot.GetVersionMap(typeURL),
@@ -963,10 +965,8 @@ func (d *deltaScanner) addIfChanged(scan *deltaScan, name string, res types.Reso
 		return
 	}
 	cached := newCachedResourceWithTTL(name, res, d.version)
-	if d.snapshot != nil {
-		if marshaled := d.snapshot.getMarshaledResource(d.typeURL, name); marshaled != nil {
-			cached = newMarshaledCachedResourceWithTTL(name, res, d.version, marshaled, resVersion)
-		}
+	if marshaled := d.marshaled[name]; marshaled != nil {
+		cached = newMarshaledCachedResourceWithTTL(name, res, d.version, marshaled, resVersion)
 	}
 	if scan.updated == nil {
 		scan.updated = make(map[string]string)

@@ -106,7 +106,9 @@ func TestDeltaServerSendsOnlyChangedResources(t *testing.T) {
 			return snapshotCache.GetStatusInfo("n").GetNumDeltaWatches() == 1
 		}, streamTimeout, time.Millisecond)
 
-		next, err := snap.WithChanges(rsrc.ClusterType, strconv.Itoa(i+1), []types.Resource{versionedCluster("a", i)}, nil)
+		next, err := snap.WithChanges(map[rsrc.Type]cache.ChangeSet{
+			rsrc.ClusterType: {Version: strconv.Itoa(i + 1), Resources: []types.Resource{versionedCluster("a", i)}},
+		})
 		require.NoError(t, err)
 		require.NoError(t, snapshotCache.SetSnapshot(ctx, "n", next))
 		snap = next

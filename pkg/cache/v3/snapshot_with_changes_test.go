@@ -653,6 +653,7 @@ func TestSetSnapshotBuildsVersionMapFromParent(t *testing.T) {
 			assert.Equal(t, keptVersion, child.VersionMap[resource.ClusterType]["kept"], "unchanged resource keeps its version")
 			tc := child.changes.byIndex[types.Cluster]
 			require.NotNil(t, tc)
+			assert.Nil(t, tc.parentItems, "the child does not keep the Items map of the parent")
 			assert.Equal(t, tc.versions["added"], child.VersionMap[resource.ClusterType]["added"])
 			assert.NotContains(t, child.VersionMap[resource.ClusterType], "gone")
 			assert.Equal(t, parent.VersionMap[resource.EndpointType], child.VersionMap[resource.EndpointType])
@@ -765,6 +766,22 @@ func TestSetSnapshotDoesNotUseParentMapForEditedCopies(t *testing.T) {
 	require.NotNil(t, plainCopy.VersionMap, "an unedited copy of the child uses the parent's map")
 	assert.True(t, builtFromParent(&plainCopy, parent), "the copy builds its map from the parent")
 	assert.Equal(t, freshVersionMap(t, &plainCopy), plainCopy.VersionMap)
+}
+
+func TestBuildVersionMapFromParentSucceedsOnceForCopiesOfOneChild(t *testing.T) {
+	parent, err := NewSnapshot("1", map[resource.Type][]types.Resource{
+		resource.ClusterType: {&cluster.Cluster{Name: "a"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, parent.ConstructVersionMap())
+	child, err := parent.WithChanges(clusterChanges("2", []types.Resource{&cluster.Cluster{Name: "b"}}))
+	require.NoError(t, err)
+	first, second := *child, *child
+
+	require.True(t, first.buildVersionMapFromParent(parent), "the first copy builds from the parent")
+	assert.Equal(t, freshVersionMap(t, &first), first.VersionMap)
+	assert.False(t, second.buildVersionMapFromParent(parent), "the second copy shares released changes")
+	assert.Nil(t, second.VersionMap, "a failed build leaves the VersionMap unset")
 }
 
 func TestBuildVersionMapFromParentWithoutVersionsOfTheType(t *testing.T) {

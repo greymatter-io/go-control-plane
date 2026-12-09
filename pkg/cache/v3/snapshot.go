@@ -280,6 +280,11 @@ type typeChanges struct {
 	// SetSnapshot builds the VersionMap from the VersionMap of the parent only while the
 	// derived snapshot still holds this Items map and this Version.
 	resources Resources
+	// parentItems is the Items map of the parent that apply read for resources.
+	// buildVersionMapFromParent checks that the parent still holds this map, and then sets
+	// parentItems to nil, so the derived snapshot does not keep the Items map of the parent
+	// in memory.
+	parentItems map[string]types.ResourceWithTTL
 	// versions holds the delta version of each updated resource, by name.
 	versions map[string]string
 	// names holds every name that the ChangeSet updates or deletes, each name once. A name
@@ -454,9 +459,10 @@ func (c ChangeSet) apply(parent Resources, typeURL resource.Type) (*typeChanges,
 
 	updateCount := len(c.Resources) + len(c.ResourcesWithTTL)
 	tc := &typeChanges{
-		typeURL:  typeURL,
-		versions: make(map[string]string, updateCount),
-		names:    make([]string, 0, updateCount+len(c.Delete)),
+		typeURL:     typeURL,
+		parentItems: parent.Items,
+		versions:    make(map[string]string, updateCount),
+		names:       make([]string, 0, updateCount+len(c.Delete)),
 	}
 	marshaled := make(map[string][]byte, updateCount)
 	items := parent.Items
@@ -730,6 +736,7 @@ func (s *Snapshot) ConstructVersionMap() error {
 //   - The Resources of s are unchanged since WithChanges returned. For each changed
 //     type, the Items map and Version are the ones that WithChanges recorded. For each
 //     other type, the Items map and Version are the same as in prev.
+//   - For each changed type, the Items map of prev is the map that WithChanges read.
 //
 // The function returns true if it built the VersionMap. If a condition is false, the
 // function does nothing and returns false. The cache then builds the VersionMap from all
@@ -737,7 +744,10 @@ func (s *Snapshot) ConstructVersionMap() error {
 //
 // An unchanged by-value copy of s also satisfies these conditions. That is correct,
 // because the copy has the same Resources as s. A by-value copy of prev is not the
-// parent of s, so it does not satisfy them.
+// parent of s, so it does not satisfy them. The function shares the changes of s with its
+// copies, and it releases the parent Items maps in them when it builds a VersionMap. So the
+// first build from the parent for s or for a copy of s succeeds, and a later build for
+// another copy of s returns false.
 //
 // Call this function only while you hold the lock of the cache that builds the
 // VersionMap of prev, as SetSnapshot does. The lock prevents the cache from building
@@ -756,6 +766,9 @@ func (s *Snapshot) buildVersionMapFromParent(prev *Snapshot) bool {
 	for i := range s.Resources {
 		want := prev.Resources[i]
 		if tc := changes.byIndex[i]; tc != nil {
+			if !sameItems(prev.Resources[i].Items, tc.parentItems) {
+				return false
+			}
 			want = tc.resources
 		}
 		if !sameResources(s.Resources[i], want) {
@@ -763,18 +776,13 @@ func (s *Snapshot) buildVersionMapFromParent(prev *Snapshot) bool {
 		}
 	}
 
-	// Set the versions of each changed type in a copy of the VersionMap of prev. If
-	// versionsFrom returns false for one type, the function returns before it writes to s.
 	versionMap := maps.Clone(prev.VersionMap)
-	for i, tc := range changes.byIndex {
+	for _, tc := range changes.byIndex {
 		if tc == nil {
 			continue
 		}
-		versions, ok := tc.versionsFrom(prev, types.ResponseType(i))
-		if !ok {
-			return false
-		}
-		versionMap[tc.typeURL] = versions
+		versionMap[tc.typeURL] = tc.versionsFrom(prev.VersionMap[tc.typeURL])
+		tc.parentItems = nil
 	}
 	s.setVersionMap(versionMap)
 
@@ -788,35 +796,10 @@ func (s *Snapshot) buildVersionMapFromParent(prev *Snapshot) bool {
 	return true
 }
 
-// versionsFrom builds the delta versions of the type of tc from the versions that prev
-// holds, and returns them. index is the position of the type in Resources. It returns false
-// if the VersionMap of prev is not correct for the Items map of tc. Each resource in that
-// map must satisfy one of these conditions:
-//   - It is the same object that prev holds under that name, and prev has a version
-//     for it.
-//   - It is an updated resource.
-//
-// If prev has no entry or a different object, then the Resources of prev were replaced
-// after WithChanges. Then the caller must not use the VersionMap of prev. The function
-// does not write to a map of prev.
-func (tc *typeChanges) versionsFrom(prev *Snapshot, index types.ResponseType) (map[string]string, bool) {
-	items := tc.resources.Items
-	prevItems := prev.Resources[index].Items
-	prevVersions := prev.VersionMap[tc.typeURL]
-	for name, r := range items {
-		if holdsResource(prevItems, name, r.Resource) {
-			if _, ok := prevVersions[name]; !ok {
-				return nil, false
-			}
-			continue
-		}
-		if _, updated := tc.versions[name]; !updated {
-			return nil, false
-		}
-	}
-
-	// Copy the versions of prev, remove the updated and deleted names, and set the new
-	// versions.
+// versionsFrom returns the delta versions of the type of tc. It copies prevVersions, the
+// versions of the parent, removes the updated and deleted names, and sets the new
+// versions. It does not write to prevVersions.
+func (tc *typeChanges) versionsFrom(prevVersions map[string]string) map[string]string {
 	// maps.Clone copies all entries in one operation. This is faster than one insert for
 	// each name.
 	versions := maps.Clone(prevVersions)
@@ -827,13 +810,7 @@ func (tc *typeChanges) versionsFrom(prev *Snapshot, index types.ResponseType) (m
 		delete(versions, name)
 	}
 	maps.Copy(versions, tc.versions)
-	// Each name in items is now in versions. If versions has more names, then the
-	// VersionMap of prev has names that are not in the Resources of prev. Then the caller
-	// must not use the VersionMap of prev.
-	if len(versions) != len(items) {
-		return nil, false
-	}
-	return versions, true
+	return versions
 }
 
 // holdsResource reports whether items holds r under name, as the same object.

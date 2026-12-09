@@ -401,7 +401,7 @@ var (
 // of its type differs from the version in the request. If a ChangeSet adds or updates an
 // EDS Cluster whose ClusterLoadAssignment the client holds, also give
 // resource.EndpointType a new Version. The "Update part of a snapshot" section of
-// docs/cache.md gives the conditions for this rule, and the other rules for callers.
+// docs/cache.md gives the rules for callers.
 func (s *Snapshot) WithChanges(changes map[resource.Type]ChangeSet) (*Snapshot, error) {
 	if s == nil {
 		return nil, ErrNilSnapshot

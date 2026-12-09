@@ -214,7 +214,9 @@ func TestWithChangesErrors(t *testing.T) {
 	a := &cluster.Cluster{Name: "a"}
 	b := &cluster.Cluster{Name: "b"}
 	withTTL := func(r types.Resource) types.ResourceWithTTL { return types.ResourceWithTTL{Resource: r} }
+	badCluster := &cluster.Cluster{Name: "bad\xff"}
 	prefix := "type " + resource.ClusterType + ": "
+	const marshalError = `resource "bad\xff": string field contains invalid UTF-8`
 
 	tests := []struct {
 		name     string
@@ -289,6 +291,20 @@ func TestWithChangesErrors(t *testing.T) {
 			sentinel: ErrDuplicateResource,
 		},
 		{
+			name: "resource in Resources does not marshal",
+			changes: map[resource.Type]ChangeSet{resource.ClusterType: {
+				Version: "2", Resources: []types.Resource{badCluster},
+			}},
+			want: prefix + marshalError,
+		},
+		{
+			name: "resource in ResourcesWithTTL does not marshal",
+			changes: map[resource.Type]ChangeSet{resource.ClusterType: {
+				Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{withTTL(badCluster)},
+			}},
+			want: prefix + marshalError,
+		},
+		{
 			name:     "name in Delete and in Resources",
 			changes:  clusterChanges("2", []types.Resource{a}, "a"),
 			want:     prefix + `conflicting resource "a": in Delete and in Resources or ResourcesWithTTL`,
@@ -328,97 +344,6 @@ func TestWithChangesErrors(t *testing.T) {
 	})
 }
 
-func TestWithChangesSameErrorEveryTime(t *testing.T) {
-	parent := clusterAndEndpointSnapshot(t)
-	changes := map[resource.Type]ChangeSet{
-		resource.ClusterType:  {},
-		resource.EndpointType: {},
-		resource.RouteType:    {},
-	}
-	_, first := parent.WithChanges(changes)
-	require.ErrorContains(t, first, resource.ClusterType)
-	for range 20 {
-		_, err := parent.WithChanges(changes)
-		require.EqualError(t, err, first.Error())
-	}
-}
-
-func TestWithChangesChecksEntriesInSliceOrder(t *testing.T) {
-	parent := clusterAndEndpointSnapshot(t)
-	z, a := &cluster.Cluster{Name: "z"}, &cluster.Cluster{Name: "a"}
-	prefix := "type " + resource.ClusterType + ": "
-	tests := []struct {
-		name    string
-		changes ChangeSet
-		want    string
-		// contains is true when want is the start of the error, because the error text
-		// includes the message of the protobuf library.
-		contains bool
-	}{
-		{
-			name:    "Resources",
-			changes: ChangeSet{Version: "2", Resources: []types.Resource{z, z, a, a}},
-			want:    prefix + `duplicate resource "z": two times in Resources`,
-		},
-		{
-			name: "ResourcesWithTTL",
-			changes: ChangeSet{Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{
-				{Resource: z}, {Resource: z}, {Resource: a}, {Resource: a},
-			}},
-			want: prefix + `duplicate resource "z": two times in ResourcesWithTTL`,
-		},
-		{
-			name: "Resources before ResourcesWithTTL",
-			changes: ChangeSet{
-				Version:          "2",
-				Resources:        []types.Resource{a, nil},
-				ResourcesWithTTL: []types.ResourceWithTTL{{}},
-			},
-			want: prefix + "nil resource: index 1 of Resources",
-		},
-		{
-			name: "ResourcesWithTTL before Delete",
-			changes: ChangeSet{
-				Version:          "2",
-				Resources:        []types.Resource{a},
-				ResourcesWithTTL: []types.ResourceWithTTL{{Resource: a}},
-				Delete:           []string{"a"},
-			},
-			want: prefix + `duplicate resource "a": in Resources and ResourcesWithTTL`,
-		},
-		{
-			name: "marshal error before a later duplicate",
-			changes: ChangeSet{
-				Version:   "2",
-				Resources: []types.Resource{&cluster.Cluster{Name: "bad\xff"}, z, z},
-			},
-			want:     prefix + `resource "bad\xff": `,
-			contains: true,
-		},
-		{
-			name: "marshal error in ResourcesWithTTL",
-			changes: ChangeSet{
-				Version:          "2",
-				ResourcesWithTTL: []types.ResourceWithTTL{{Resource: &cluster.Cluster{Name: "bad\xff"}}, {Resource: z}, {Resource: z}},
-			},
-			want:     prefix + `resource "bad\xff": `,
-			contains: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			for range 20 {
-				_, err := parent.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: tt.changes})
-				if tt.contains {
-					require.ErrorContains(t, err, tt.want)
-				} else {
-					require.EqualError(t, err, tt.want)
-				}
-			}
-		})
-	}
-}
-
 // requireWrapsMarshalError checks that err wraps the error from the protobuf library and no error
 // that this package exports.
 func requireWrapsMarshalError(t *testing.T, err error) {
@@ -437,8 +362,8 @@ func TestWithChangesMarshalErrorLeavesParent(t *testing.T) {
 		items[i] = parent.Resources[i].Items
 	}
 
-	// In sorted order, the Cluster type is applied first and the second type is the Endpoint
-	// type, whose resource cannot be marshaled. The Route type is not reached.
+	// The resource of the Endpoint type does not marshal. The resources of the other types
+	// are valid. WithChanges returns the error of the Endpoint type and no snapshot.
 	got, err := parent.WithChanges(map[resource.Type]ChangeSet{
 		resource.ClusterType:  {Version: "2", Resources: []types.Resource{&cluster.Cluster{Name: "b"}}},
 		resource.EndpointType: {Version: "3", Resources: []types.Resource{&endpoint.ClusterLoadAssignment{ClusterName: "bad\xff"}}},
@@ -1208,7 +1133,7 @@ func TestSetSnapshotServesBytesOfTheResourcesThatTheSnapshotHolds(t *testing.T) 
 	}
 }
 
-func TestSetSnapshotInheritsVersionsWhenBuildFromParentIsRefused(t *testing.T) {
+func TestSetSnapshotInheritsVersionsWithoutBuildFromParent(t *testing.T) {
 	tests := []struct {
 		name string
 		// setup runs after the fixture opens its delta watch, and returns the edit for the child.

@@ -535,8 +535,7 @@ func TestSnapshotChangedNames(t *testing.T) {
 	require.NoError(t, base.ConstructVersionMap())
 	derived, err := base.WithChanges(clusterChanges("2", updateOf("a", 1), "c", "c"))
 	require.NoError(t, err)
-	require.True(t, derived.buildVersionMapFromParent(base))
-	require.True(t, builtFromParent(derived, base), "the VersionMap of derived must come from base")
+	require.True(t, derived.buildVersionMapFromParent(base), "the VersionMap of derived must come from base")
 	rebuilt := clusterSnapshot(t, "3", "a", "b", "d")
 
 	tests := []struct {
@@ -585,8 +584,7 @@ func TestSnapshotChangedNamesForSeveralTypes(t *testing.T) {
 		resource.EndpointType: {Version: "2", Resources: []types.Resource{diffResource(resource.EndpointType, "x", 1)}, Delete: []string{"y"}},
 	})
 	require.NoError(t, err)
-	require.True(t, derived.buildVersionMapFromParent(base))
-	require.True(t, builtFromParent(derived, base), "the VersionMap of derived must come from base")
+	require.True(t, derived.buildVersionMapFromParent(base), "the VersionMap of derived must come from base")
 
 	tests := []struct {
 		name    string

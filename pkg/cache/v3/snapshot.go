@@ -51,18 +51,19 @@ type Snapshot struct {
 	// them instead of re-hashing and then drops them.
 	inheritedVersions map[string]map[string]string
 
-	// marshaled holds the encoded bytes of resources, by type URL and name. A delta
-	// response reads them, so it does not encode a resource again. getMarshaledResource
-	// returns them only when the cache built the VersionMap for this snapshot.
-	// WithChanges sets the bytes of the updated resources. ConstructVersionMap replaces
-	// them. It keeps the bytes of all resources when keepMarshaled is set, and none
-	// otherwise. buildVersionMapFromParent keeps the bytes of the updated resources when
-	// keepMarshaled is set, and removes them otherwise.
+	// marshaled holds the encoded bytes of resources, by type URL and name. The cache reads
+	// them when it builds a delta response, so it does not encode a resource again.
+	// marshaledOfType returns them only when the cache built the VersionMap for this
+	// snapshot. WithChanges sets the bytes of the updated resources. ConstructVersionMap
+	// replaces them. With keepMarshaled, it keeps the bytes of each resource that it hashes.
+	// Otherwise, it keeps no bytes. buildVersionMapFromParent keeps the bytes of the updated
+	// resources when keepMarshaled is set, and removes them otherwise.
 	marshaled     map[string]map[string][]byte
 	keepMarshaled bool
 
 	// changes is set on a snapshot that WithChanges returns. It describes how the
-	// snapshot differs from its parent. ConstructVersionMap sets it to nil.
+	// snapshot differs from its parent. When ConstructVersionMap builds the VersionMap, it
+	// sets changes to nil.
 	changes *snapshotChanges
 
 	// versionMapOwner is the snapshot that the cache built VersionMap for. It is zero when
@@ -142,7 +143,8 @@ func (s *Snapshot) ownsVersionMap() bool {
 // versionMapBuiltFrom reports whether the cache built the VersionMap of s from the
 // VersionMap of prev. The build checked that prev is the parent of s. It also checked
 // that the Resources of s did not change after WithChanges returned. ConstructVersionMap
-// sets changes to nil, so a VersionMap that the cache built from all resources gives false.
+// sets changes to nil, so the function returns false for a VersionMap that the cache built
+// from all resources.
 func (s *Snapshot) versionMapBuiltFrom(prev *Snapshot) bool {
 	return s.ownsVersionMap() && s.changes != nil && s.changes.parent == weak.Make(prev)
 }
@@ -372,10 +374,9 @@ var (
 //   - A name is in Delete and also in Resources or in ResourcesWithTTL: ErrDeleteConflict.
 //   - A resource does not marshal: an error that wraps the error from the protobuf library.
 //
-// A name that occurs two times in Delete is valid. WithChanges checks the types in sorted
-// order of type URL. For each type, it checks the entries in slice order: Resources, then
-// ResourcesWithTTL, then Delete. So one input always gives the same error. As with
-// NewSnapshot, the caller must make sure that the resources are consistent.
+// A name that occurs two times in Delete is valid. WithChanges returns the first error that
+// it finds. As with NewSnapshot, the caller must make sure that the resources are
+// consistent.
 //
 // When you set a snapshot, a state-of-the-world watch gets a response only if the version
 // of its type differs from the version in the request. If a ChangeSet adds or updates an
@@ -395,12 +396,11 @@ func (s *Snapshot) WithChanges(changes map[resource.Type]ChangeSet) (*Snapshot, 
 		changes:   &snapshotChanges{parent: weak.Make(s)},
 		marshaled: make(map[string]map[string][]byte, len(changes)),
 	}
-	for _, typeURL := range slices.Sorted(maps.Keys(changes)) {
+	for typeURL, cs := range changes {
 		index := GetResponseType(typeURL)
 		if index == types.UnknownType {
 			return nil, fmt.Errorf("%w: %s", ErrUnknownType, typeURL)
 		}
-		cs := changes[typeURL]
 		tc, marshaled, err := cs.apply(s.Resources[index], typeURL)
 		if err != nil {
 			return nil, fmt.Errorf("type %s: %w", typeURL, err)
@@ -414,8 +414,8 @@ func (s *Snapshot) WithChanges(changes map[resource.Type]ChangeSet) (*Snapshot, 
 
 // apply checks c and applies it to parent, the Resources of one type, in one pass. It
 // returns the changes of the type and the marshaled bytes of each updated resource, by
-// name. It checks Resources, then ResourcesWithTTL, then Delete, each in slice order. It
-// returns the first error that it finds.
+// name. It checks Resources, then ResourcesWithTTL, then Delete. It returns the first error
+// that it finds.
 //
 // The function clones the Items map of parent. In the clone, it writes the updated
 // resources and removes the deleted names. It hashes each updated resource. A ChangeSet
@@ -472,7 +472,7 @@ func (c ChangeSet) apply(parent Resources, typeURL resource.Type) (*typeChanges,
 		}
 		name := GetResourceName(r.Resource)
 		if _, dup := tc.versions[name]; dup {
-			// The version comes from Resources or from an earlier entry of ResourcesWithTTL.
+			// The name is in Resources or in an earlier entry of ResourcesWithTTL.
 			if slices.ContainsFunc(c.Resources, func(res types.Resource) bool { return GetResourceName(res) == name }) {
 				return nil, nil, fmt.Errorf("%w %q: in Resources and ResourcesWithTTL", ErrDuplicateResource, name)
 			}
@@ -637,8 +637,9 @@ func resourceVersion(r types.Resource) (version string, marshaled []byte, err er
 
 // ConstructVersionMap builds VersionMap from all resources of s. It does nothing if
 // VersionMap is set. It returns ErrNilSnapshot if s is nil. When it builds the VersionMap,
-// it replaces the marshaled bytes of s. It keeps the bytes of all resources when the
-// cache set keepMarshaled, and none otherwise.
+// it replaces the marshaled bytes of s. It keeps no bytes unless keepMarshaled is set. With
+// keepMarshaled, it keeps the bytes of each resource that it hashes. It does not hash a
+// resource whose version s inherited from the previous snapshot.
 func (s *Snapshot) ConstructVersionMap() error {
 	if s == nil {
 		return ErrNilSnapshot
@@ -687,7 +688,7 @@ func (s *Snapshot) ConstructVersionMap() error {
 	s.versionMapOwner = weak.Make(s)
 	s.marshaled = marshaled
 	s.inheritedVersions = nil
-	// The VersionMap now comes from all resources, not from a parent. A nil value makes
+	// This VersionMap comes from all resources, not from a parent. A nil value makes
 	// versionMapBuiltFrom return false.
 	s.changes = nil
 
@@ -848,13 +849,21 @@ func (s *Snapshot) inheritVersions(prev *Snapshot) {
 	}
 }
 
-// getMarshaledResource returns the encoded bytes that s holds for name, or nil. It returns
-// nil unless the cache built the VersionMap for s. Then ConstructVersionMap encoded the
-// bytes, or buildVersionMapFromParent checked that they match the resources of s. A
-// VersionMap that the caller set, or that a struct copy shares, gives no such proof.
-func (s *Snapshot) getMarshaledResource(typeURL, name string) []byte {
+// marshaledOfType returns the encoded bytes that s holds for the resources of one type, by
+// name. It returns nil unless the cache built the VersionMap for s. In that case,
+// ConstructVersionMap encoded the bytes, or buildVersionMapFromParent checked that they
+// match the resources of s. A VersionMap that the caller set, or that a struct copy
+// shares, has no such check. The function is the one place that decides this rule. A loop
+// over many resources calls it one time and reads the result for each name.
+func (s *Snapshot) marshaledOfType(typeURL string) map[string][]byte {
 	if !s.ownsVersionMap() {
 		return nil
 	}
-	return s.marshaled[typeURL][name]
+	return s.marshaled[typeURL]
+}
+
+// getMarshaledResource returns the encoded bytes that marshaledOfType holds for name, or
+// nil.
+func (s *Snapshot) getMarshaledResource(typeURL, name string) []byte {
+	return s.marshaledOfType(typeURL)[name]
 }

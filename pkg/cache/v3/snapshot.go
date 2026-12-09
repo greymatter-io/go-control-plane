@@ -331,6 +331,29 @@ type ChangeSet struct {
 	Delete []string
 }
 
+// WithChanges, NewSnapshot, NewSnapshotWithTTLs, Snapshot.Consistent, and
+// LinearCache.UpdateResource return these errors, or errors that wrap them, for invalid
+// input. Use errors.Is to match them.
+var (
+	// ErrNilSnapshot means that a Snapshot is nil.
+	ErrNilSnapshot = errors.New("nil snapshot")
+	// ErrNoChanges means that the changes map of WithChanges is empty.
+	ErrNoChanges = errors.New("no changes")
+	// ErrUnknownType means that a type URL is not a known resource type.
+	ErrUnknownType = errors.New("unknown resource type")
+	// ErrEmptyVersion means that a ChangeSet has an empty Version.
+	ErrEmptyVersion = errors.New("empty version")
+	// ErrNilResource means that a resource is nil: in Resources or ResourcesWithTTL of a
+	// ChangeSet, or in LinearCache.UpdateResource.
+	ErrNilResource = errors.New("nil resource")
+	// ErrDuplicateResource means that a name occurs two times in Resources, two times in
+	// ResourcesWithTTL, or in both lists.
+	ErrDuplicateResource = errors.New("duplicate resource")
+	// ErrDeleteConflict means that a name is in Delete and also in Resources or in
+	// ResourcesWithTTL.
+	ErrDeleteConflict = errors.New("conflicting resource")
+)
+
 // WithChanges returns a new snapshot that is equal to s, except for the resource types in
 // changes. For each type in changes, it applies the ChangeSet. It adds or replaces the
 // resources by name, removes the names in Delete, and sets the version of the type to
@@ -358,16 +381,17 @@ type ChangeSet struct {
 // types, as it does for a snapshot from NewSnapshot. It never builds the VersionMap from s
 // for only some of the types.
 //
-// WithChanges returns an error in these cases:
-//   - s is nil.
-//   - changes is empty.
-//   - A type is not a known resource type.
-//   - The Version of a ChangeSet is empty.
-//   - A resource is nil.
-//   - A name occurs two times in Resources, or two times in ResourcesWithTTL.
-//   - A name is in both Resources and ResourcesWithTTL.
-//   - A name is in Delete and also in Resources or in ResourcesWithTTL.
-//   - A resource does not marshal.
+// Each error for invalid input is one exported error, or wraps one, so you can match it
+// with errors.Is. WithChanges returns an error in these cases:
+//   - s is nil: ErrNilSnapshot.
+//   - changes is empty: ErrNoChanges.
+//   - A type is not a known resource type: ErrUnknownType.
+//   - The Version of a ChangeSet is empty: ErrEmptyVersion.
+//   - A resource is nil: ErrNilResource.
+//   - A name occurs two times in Resources, or two times in ResourcesWithTTL, or is in both
+//     lists: ErrDuplicateResource.
+//   - A name is in Delete and also in Resources or in ResourcesWithTTL: ErrDeleteConflict.
+//   - A resource does not marshal: an error that wraps the error from the protobuf library.
 //
 // A name that occurs two times in Delete is valid. WithChanges checks the types in sorted
 // order of type URL, and the names in sorted order. So one input always gives the same
@@ -380,17 +404,17 @@ type ChangeSet struct {
 // docs/cache.md gives the conditions for this rule, and the other rules for callers.
 func (s *Snapshot) WithChanges(changes map[resource.Type]ChangeSet) (*Snapshot, error) {
 	if s == nil {
-		return nil, errors.New("nil snapshot")
+		return nil, ErrNilSnapshot
 	}
 	if len(changes) == 0 {
-		return nil, errors.New("no changes")
+		return nil, ErrNoChanges
 	}
 
 	checked := make([]checkedChangeSet, 0, len(changes))
 	for _, typeURL := range slices.Sorted(maps.Keys(changes)) {
 		index := GetResponseType(typeURL)
 		if index == types.UnknownType {
-			return nil, fmt.Errorf("unknown resource type: %s", typeURL)
+			return nil, fmt.Errorf("%w: %s", ErrUnknownType, typeURL)
 		}
 		cs := changes[typeURL]
 		if err := cs.validate(); err != nil {
@@ -423,7 +447,7 @@ type checkedChangeSet struct {
 // the names in sorted order.
 func (c ChangeSet) validate() error {
 	if c.Version == "" {
-		return errors.New("empty version")
+		return ErrEmptyVersion
 	}
 
 	// Each name has a count in Resources, a count in ResourcesWithTTL, and a flag for Delete.
@@ -442,13 +466,13 @@ func (c ChangeSet) validate() error {
 	}
 	for i, r := range c.Resources {
 		if r == nil {
-			return fmt.Errorf("resource at index %d of Resources is nil", i)
+			return fmt.Errorf("%w: index %d of Resources", ErrNilResource, i)
 		}
 		use(GetResourceName(r)).plain++
 	}
 	for i, r := range c.ResourcesWithTTL {
 		if r.Resource == nil {
-			return fmt.Errorf("resource at index %d of ResourcesWithTTL is nil", i)
+			return fmt.Errorf("%w: index %d of ResourcesWithTTL", ErrNilResource, i)
 		}
 		use(GetResourceName(r.Resource)).withTTL++
 	}
@@ -460,13 +484,13 @@ func (c ChangeSet) validate() error {
 		u := byName[name]
 		switch {
 		case u.plain > 1:
-			return fmt.Errorf("resource %q occurs two times in Resources", name)
+			return fmt.Errorf("%w %q: two times in Resources", ErrDuplicateResource, name)
 		case u.withTTL > 1:
-			return fmt.Errorf("resource %q occurs two times in ResourcesWithTTL", name)
+			return fmt.Errorf("%w %q: two times in ResourcesWithTTL", ErrDuplicateResource, name)
 		case u.plain > 0 && u.withTTL > 0:
-			return fmt.Errorf("resource %q is in Resources and in ResourcesWithTTL", name)
+			return fmt.Errorf("%w %q: in Resources and ResourcesWithTTL", ErrDuplicateResource, name)
 		case u.deleted && (u.plain > 0 || u.withTTL > 0):
-			return fmt.Errorf("resource %q is in Delete and in Resources or ResourcesWithTTL", name)
+			return fmt.Errorf("%w %q: in Delete and in Resources or ResourcesWithTTL", ErrDeleteConflict, name)
 		}
 	}
 	return nil
@@ -526,7 +550,7 @@ func NewSnapshot(version string, resources map[resource.Type][]types.Resource) (
 	for typ, resource := range resources {
 		index := GetResponseType(typ)
 		if index == types.UnknownType {
-			return nil, errors.New("unknown resource type: " + typ)
+			return nil, fmt.Errorf("%w: %s", ErrUnknownType, typ)
 		}
 
 		out.Resources[index] = NewResources(version, resource)
@@ -543,7 +567,7 @@ func NewSnapshotWithTTLs(version string, resources map[resource.Type][]types.Res
 	for typ, resource := range resources {
 		index := GetResponseType(typ)
 		if index == types.UnknownType {
-			return nil, errors.New("unknown resource type: " + typ)
+			return nil, fmt.Errorf("%w: %s", ErrUnknownType, typ)
 		}
 
 		out.Resources[index] = NewResourcesWithTTL(version, resource)
@@ -563,7 +587,7 @@ func NewSnapshotWithTTLs(version string, resources map[resource.Type][]types.Res
 // all references found in xDS.
 func (s *Snapshot) Consistent() error {
 	if s == nil {
-		return errors.New("nil snapshot")
+		return ErrNilSnapshot
 	}
 
 	referencedResources := GetAllResourceReferences(s.Resources)

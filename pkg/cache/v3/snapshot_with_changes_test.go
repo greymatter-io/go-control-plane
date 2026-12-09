@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
@@ -174,6 +176,25 @@ func clusterAndEndpointSnapshot(t *testing.T) *Snapshot {
 	return parent
 }
 
+// requireOnlySentinel checks that errors.Is(err, want) is true, and that errors.Is is false for
+// each other error that this package exports. If want is nil, errors.Is is false for all of them.
+func requireOnlySentinel(t *testing.T, err, want error) {
+	t.Helper()
+	sentinels := []error{
+		ErrNilSnapshot, ErrNoChanges, ErrUnknownType, ErrEmptyVersion, ErrNilResource, ErrDuplicateResource, ErrDeleteConflict,
+	}
+	if want != nil {
+		require.Contains(t, sentinels, want)
+		require.ErrorIs(t, err, want)
+	}
+	for _, sentinel := range sentinels {
+		if errors.Is(sentinel, want) {
+			continue
+		}
+		require.NotErrorIs(t, err, sentinel)
+	}
+}
+
 func TestWithChangesErrors(t *testing.T) {
 	a := &cluster.Cluster{Name: "a"}
 	b := &cluster.Cluster{Name: "b"}
@@ -181,70 +202,82 @@ func TestWithChangesErrors(t *testing.T) {
 	prefix := "type " + resource.ClusterType + ": "
 
 	tests := []struct {
-		name    string
-		changes map[resource.Type]ChangeSet
-		want    string
+		name     string
+		changes  map[resource.Type]ChangeSet
+		want     string
+		sentinel error
 	}{
 		{
-			name:    "empty map",
-			changes: map[resource.Type]ChangeSet{},
-			want:    "no changes",
+			name:     "empty map",
+			changes:  map[resource.Type]ChangeSet{},
+			want:     "no changes",
+			sentinel: ErrNoChanges,
 		},
 		{
-			name:    "unknown type",
-			changes: map[resource.Type]ChangeSet{unknownTypeURL: {Version: "2"}},
-			want:    "unknown resource type: " + unknownTypeURL,
+			name:     "unknown type",
+			changes:  map[resource.Type]ChangeSet{unknownTypeURL: {Version: "2"}},
+			want:     "unknown resource type: " + unknownTypeURL,
+			sentinel: ErrUnknownType,
 		},
 		{
-			name:    "empty version",
-			changes: clusterChanges("", nil),
-			want:    prefix + "empty version",
+			name:     "empty version",
+			changes:  clusterChanges("", nil),
+			want:     prefix + "empty version",
+			sentinel: ErrEmptyVersion,
 		},
 		{
-			name:    "empty version in the second type",
-			changes: map[resource.Type]ChangeSet{resource.ClusterType: {Version: "2"}, resource.EndpointType: {}},
-			want:    "type " + resource.EndpointType + ": empty version",
+			name:     "empty version in the second type",
+			changes:  map[resource.Type]ChangeSet{resource.ClusterType: {Version: "2"}, resource.EndpointType: {}},
+			want:     "type " + resource.EndpointType + ": empty version",
+			sentinel: ErrEmptyVersion,
 		},
 		{
-			name:    "nil resource",
-			changes: clusterChanges("2", []types.Resource{a, nil}),
-			want:    prefix + "resource at index 1 of Resources is nil",
+			name:     "nil resource",
+			changes:  clusterChanges("2", []types.Resource{a, nil}),
+			want:     prefix + "nil resource: index 1 of Resources",
+			sentinel: ErrNilResource,
 		},
 		{
-			name:    "nil resource with TTL",
-			changes: map[resource.Type]ChangeSet{resource.ClusterType: {Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{{}}}},
-			want:    prefix + "resource at index 0 of ResourcesWithTTL is nil",
+			name:     "nil resource with TTL",
+			changes:  map[resource.Type]ChangeSet{resource.ClusterType: {Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{{}}}},
+			want:     prefix + "nil resource: index 0 of ResourcesWithTTL",
+			sentinel: ErrNilResource,
 		},
 		{
-			name:    "name two times in Resources",
-			changes: clusterChanges("2", []types.Resource{a, a}),
-			want:    prefix + `resource "a" occurs two times in Resources`,
+			name:     "name two times in Resources",
+			changes:  clusterChanges("2", []types.Resource{a, a}),
+			want:     prefix + `duplicate resource "a": two times in Resources`,
+			sentinel: ErrDuplicateResource,
 		},
 		{
 			name: "name two times in ResourcesWithTTL",
 			changes: map[resource.Type]ChangeSet{resource.ClusterType: {
 				Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{withTTL(b), withTTL(b)},
 			}},
-			want: prefix + `resource "b" occurs two times in ResourcesWithTTL`,
+			want:     prefix + `duplicate resource "b": two times in ResourcesWithTTL`,
+			sentinel: ErrDuplicateResource,
 		},
 		{
 			name: "name in Resources and in ResourcesWithTTL",
 			changes: map[resource.Type]ChangeSet{resource.ClusterType: {
 				Version: "2", Resources: []types.Resource{a}, ResourcesWithTTL: []types.ResourceWithTTL{withTTL(a)},
 			}},
-			want: prefix + `resource "a" is in Resources and in ResourcesWithTTL`,
+			want:     prefix + `duplicate resource "a": in Resources and ResourcesWithTTL`,
+			sentinel: ErrDuplicateResource,
 		},
 		{
-			name:    "name in Delete and in Resources",
-			changes: clusterChanges("2", []types.Resource{a}, "a"),
-			want:    prefix + `resource "a" is in Delete and in Resources or ResourcesWithTTL`,
+			name:     "name in Delete and in Resources",
+			changes:  clusterChanges("2", []types.Resource{a}, "a"),
+			want:     prefix + `conflicting resource "a": in Delete and in Resources or ResourcesWithTTL`,
+			sentinel: ErrDeleteConflict,
 		},
 		{
 			name: "name in Delete and in ResourcesWithTTL",
 			changes: map[resource.Type]ChangeSet{resource.ClusterType: {
 				Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{withTTL(a)}, Delete: []string{"a"},
 			}},
-			want: prefix + `resource "a" is in Delete and in Resources or ResourcesWithTTL`,
+			want:     prefix + `conflicting resource "a": in Delete and in Resources or ResourcesWithTTL`,
+			sentinel: ErrDeleteConflict,
 		},
 	}
 	for _, tt := range tests {
@@ -252,6 +285,7 @@ func TestWithChangesErrors(t *testing.T) {
 			parent := clusterAndEndpointSnapshot(t)
 			got, err := parent.WithChanges(tt.changes)
 			require.EqualError(t, err, tt.want)
+			requireOnlySentinel(t, err, tt.sentinel)
 			assert.Nil(t, got)
 			assert.True(t, reflect.DeepEqual(clusterAndEndpointSnapshot(t), parent), "a failed call must not modify the parent")
 		})
@@ -261,6 +295,7 @@ func TestWithChangesErrors(t *testing.T) {
 		var nilSnap *Snapshot
 		_, err := nilSnap.WithChanges(clusterChanges("2", nil))
 		require.EqualError(t, err, "nil snapshot")
+		requireOnlySentinel(t, err, ErrNilSnapshot)
 	})
 
 	t.Run("name in Delete that the snapshot does not hold", func(t *testing.T) {
@@ -296,14 +331,14 @@ func TestWithChangesChecksNamesInSortedOrder(t *testing.T) {
 		{
 			name:    "Resources",
 			changes: ChangeSet{Version: "2", Resources: []types.Resource{z, z, a, a}},
-			want:    "type " + resource.ClusterType + `: resource "a" occurs two times in Resources`,
+			want:    "type " + resource.ClusterType + `: duplicate resource "a": two times in Resources`,
 		},
 		{
 			name: "ResourcesWithTTL",
 			changes: ChangeSet{Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{
 				{Resource: z}, {Resource: z}, {Resource: a}, {Resource: a},
 			}},
-			want: "type " + resource.ClusterType + `: resource "a" occurs two times in ResourcesWithTTL`,
+			want: "type " + resource.ClusterType + `: duplicate resource "a": two times in ResourcesWithTTL`,
 		},
 	}
 	for _, tt := range tests {
@@ -314,6 +349,15 @@ func TestWithChangesChecksNamesInSortedOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// requireWrapsMarshalError checks that err wraps the error from the protobuf library and no error
+// that this package exports.
+func requireWrapsMarshalError(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorContains(t, err, "invalid UTF-8")
+	require.ErrorIs(t, err, proto.Error)
+	requireOnlySentinel(t, err, nil)
 }
 
 func TestWithChangesErrorAfterValidationLeavesParent(t *testing.T) {
@@ -336,6 +380,7 @@ func TestWithChangesErrorAfterValidationLeavesParent(t *testing.T) {
 	assert.NotContains(t, err.Error(), resource.ClusterType)
 	assert.NotContains(t, err.Error(), resource.RouteType)
 	assert.Nil(t, got)
+	requireWrapsMarshalError(t, err)
 
 	for i := range parent.Resources {
 		assert.True(t, sameItems(items[i], parent.Resources[i].Items), "the parent keeps its Items map, type index %d", i)

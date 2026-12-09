@@ -86,17 +86,16 @@ if err := snapshotCache.SetSnapshot(ctx, "envoy-node-id", next); err != nil {
 
 A type that is not in the map keeps its resources and its version.
 
-`WithChanges` marshals and hashes the resources that you add or replace. It returns an error in these cases:
+`WithChanges` marshals and hashes the resources that you add or replace. Each error for invalid input is one exported error, or wraps one, so you can match it with `errors.Is`. `WithChanges` returns an error in these cases:
 
-- `snap` is nil.
-- The map is empty.
-- A type is not a known resource type.
-- The `Version` of a `ChangeSet` is empty.
-- A resource is nil.
-- A name occurs two times in `Resources`, or two times in `ResourcesWithTTL`.
-- A name is in both `Resources` and `ResourcesWithTTL`.
-- A name is in `Delete` and also in `Resources` or in `ResourcesWithTTL`.
-- A resource does not marshal.
+- `snap` is nil: `ErrNilSnapshot`.
+- The map is empty: `ErrNoChanges`.
+- A type is not a known resource type: `ErrUnknownType`.
+- The `Version` of a `ChangeSet` is empty: `ErrEmptyVersion`.
+- A resource is nil: `ErrNilResource`.
+- A name occurs two times in `Resources`, or two times in `ResourcesWithTTL`, or is in both lists: `ErrDuplicateResource`.
+- A name is in `Delete` and also in `Resources` or in `ResourcesWithTTL`: `ErrDeleteConflict`.
+- A resource does not marshal: an error that wraps the error from the protobuf library.
 
 A name that occurs two times in `Delete` is valid. A name in `Delete` that `snap` does not hold has no effect.
 

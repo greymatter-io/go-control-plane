@@ -208,3 +208,54 @@ func benchFleetUpdate(b *testing.B, streams, n, snapshots int) {
 		}
 	}
 }
+
+// BenchmarkVersionMapFromParent measures WithChanges and the build of the VersionMap from
+// the VersionMap of the parent, for one large Cluster type with few changed resources.
+func BenchmarkVersionMapFromParent(b *testing.B) {
+	for _, tc := range []struct{ n, changed int }{{10000, 1}, {10000, 10}, {50000, 1}} {
+		res := make([]types.Resource, tc.n)
+		for i := range res {
+			res[i] = benchCluster(i, 0)
+		}
+		parent, err := NewSnapshot("0", map[resource.Type][]types.Resource{resource.ClusterType: res})
+		require.NoError(b, err)
+		require.NoError(b, parent.ConstructVersionMap())
+
+		changed := make([]types.Resource, tc.changed)
+		for j := range changed {
+			changed[j] = benchCluster(j, 1)
+		}
+		changes := map[resource.Type]ChangeSet{resource.ClusterType: {Version: "1", Resources: changed}}
+
+		b.Run(fmt.Sprintf("op=WithChanges/n=%d/changed=%d", tc.n, tc.changed), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_, err := parent.WithChanges(changes)
+				require.NoError(b, err)
+			}
+		})
+
+		child, err := parent.WithChanges(changes)
+		require.NoError(b, err)
+		b.Run(fmt.Sprintf("op=VersionMap/n=%d/changed=%d", tc.n, tc.changed), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				// A by-value copy has the Resources of child and no VersionMap. The copy
+				// holds its own changes, because the build from the parent releases them.
+				cp := *child
+				cp.VersionMap = nil
+				changes := *child.changes
+				for i, tc := range changes.byIndex {
+					if tc != nil {
+						tcCopy := *tc
+						changes.byIndex[i] = &tcCopy
+					}
+				}
+				cp.changes = &changes
+				if !cp.buildVersionMapFromParent(parent) {
+					b.Fatal("the VersionMap was not built from the parent")
+				}
+			}
+		})
+	}
+}

@@ -21,6 +21,7 @@ import (
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	"github.com/envoyproxy/go-control-plane/pkg/log"
@@ -1414,6 +1415,31 @@ func TestSetSnapshotFallsBackWhenParentVersionMapDiffersFromItsResources(t *test
 			assert.Equal(t, freshVersionMap(t, child), child.VersionMap)
 		})
 	}
+}
+
+func TestSetSnapshotFallsBackWhenParentResourcesOfAnUnchangedTypeWereReplaced(t *testing.T) {
+	c := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
+	p, err := NewSnapshot("1", map[resource.Type][]types.Resource{
+		resource.ClusterType:  {&cluster.Cluster{Name: "a"}},
+		resource.ListenerType: {&listener.Listener{Name: "old"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, p))
+	openDeltaWatch(t, c, fixtureNode) // The cache builds the VersionMap of p, which has "old".
+
+	// The Listeners of p are replaced by a map with another object. The child changes only
+	// Clusters, so it holds the replacement.
+	p.Resources[types.Listener] = NewResources("1", []types.Resource{&listener.Listener{Name: "l"}})
+	child, err := p.WithChanges(clusterChanges("2", []types.Resource{&cluster.Cluster{Name: "b"}}))
+	require.NoError(t, err)
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, child))
+	openDeltaWatch(t, c, fixtureNode)
+
+	require.NotNil(t, child.VersionMap)
+	assert.False(t, builtFromParent(child, p), "the cache builds the VersionMap from all resources")
+	assert.Contains(t, child.VersionMap[resource.ListenerType], "l")
+	assert.NotContains(t, child.VersionMap[resource.ListenerType], "old")
+	assert.Equal(t, freshVersionMap(t, child), child.VersionMap)
 }
 
 func TestSetSnapshotFallsBackWhenVersionMapOfOneChangedTypeDiffers(t *testing.T) {

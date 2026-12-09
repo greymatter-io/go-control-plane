@@ -66,10 +66,13 @@ type Snapshot struct {
 	changes *snapshotChanges
 
 	// versionMapOwner is the snapshot that the cache built VersionMap for. It is zero when
-	// the caller set VersionMap. Every write of VersionMap in this package also writes
-	// versionMapOwner, next to it. A struct copy holds the value of the original, so the
+	// the caller set VersionMap. A struct copy holds the value of the original, so the
 	// copy does not own the VersionMap.
 	versionMapOwner weak.Pointer[Snapshot]
+
+	// versionMapItems holds, for each type, the Items map that VersionMap describes. The cache code
+	// writes VersionMap, versionMapOwner, and versionMapItems only in setVersionMap.
+	versionMapItems [types.UnknownType]map[string]types.ResourceWithTTL
 
 	// delta holds the delta state of this snapshot. Only the snapshot that owns the state
 	// changes it. When the cache finds a struct copy, deltaRef gives the copy new state
@@ -132,11 +135,33 @@ func (s *Snapshot) existingRef() any {
 	return s.delta.ref
 }
 
+// setVersionMap sets VersionMap to versionMap. It records that the cache built the map for
+// s, and for the Items map of each type that s holds now.
+func (s *Snapshot) setVersionMap(versionMap map[string]map[string]string) {
+	s.VersionMap = versionMap
+	s.versionMapOwner = weak.Make(s)
+	for i := range s.Resources {
+		s.versionMapItems[i] = s.Resources[i].Items
+	}
+}
+
 // ownsVersionMap reports whether the cache built the VersionMap of s for s. A struct
 // copy of a snapshot does not own the VersionMap that it shares with the original. A
 // snapshot whose caller set the VersionMap does not own it either.
 func (s *Snapshot) ownsVersionMap() bool {
 	return s.VersionMap != nil && s.versionMapOwner == weak.Make(s)
+}
+
+// versionMapDescribesItems reports whether s holds, for each type, the Items map that the
+// VersionMap of s describes. It is false when the Resources of a type in s were replaced
+// after the cache built the VersionMap.
+func (s *Snapshot) versionMapDescribesItems() bool {
+	for i := range s.Resources {
+		if !sameItems(s.Resources[i].Items, s.versionMapItems[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // versionMapBuiltFrom reports whether the cache built the VersionMap of s from the
@@ -352,7 +377,8 @@ var (
 //   - You set the new snapshot with SetSnapshot on a node whose current snapshot is s.
 //   - The cache built the VersionMap of s. The cache builds the VersionMap when it creates
 //     a delta watch for the node. It also builds the VersionMap when you set s while the
-//     node has an open delta watch.
+//     node has an open delta watch. The Items map of each type of s is the map that the
+//     cache built the VersionMap for.
 //   - The Resources of every type in the new snapshot are unchanged since WithChanges
 //     returned.
 //
@@ -683,8 +709,7 @@ func (s *Snapshot) ConstructVersionMap() error {
 		}
 	}
 
-	s.VersionMap = versionMap
-	s.versionMapOwner = weak.Make(s)
+	s.setVersionMap(versionMap)
 	s.marshaled = marshaled
 	s.inheritedVersions = nil
 	// The VersionMap now comes from all resources, not from a parent. A nil value makes
@@ -700,7 +725,8 @@ func (s *Snapshot) ConstructVersionMap() error {
 //
 // The function does this only when all of these conditions are true:
 //   - s is from WithChanges, and prev is the parent of s.
-//   - The cache built the VersionMap of prev.
+//   - The cache built the VersionMap of prev, and the Items map of each type of prev is
+//     the map that the VersionMap describes.
 //   - The Resources of s are unchanged since WithChanges returned. For each changed
 //     type, the Items map and Version are the ones that WithChanges recorded. For each
 //     other type, the Items map and Version are the same as in prev.
@@ -718,6 +744,9 @@ func (s *Snapshot) ConstructVersionMap() error {
 // the VersionMap of prev while this function reads it.
 func (s *Snapshot) buildVersionMapFromParent(prev *Snapshot) bool {
 	if s == nil || prev == nil || s.changes == nil || s.VersionMap != nil || prev.VersionMap == nil {
+		return false
+	}
+	if !prev.versionMapDescribesItems() {
 		return false
 	}
 	changes := s.changes
@@ -747,8 +776,7 @@ func (s *Snapshot) buildVersionMapFromParent(prev *Snapshot) bool {
 		}
 		versionMap[tc.typeURL] = versions
 	}
-	s.VersionMap = versionMap
-	s.versionMapOwner = weak.Make(s)
+	s.setVersionMap(versionMap)
 
 	// The check of the Resources above proves that s holds the updated resources that the
 	// marshaled bytes encode. With keepMarshaled, s keeps only these bytes, as the full build

@@ -6,6 +6,7 @@
 
 - `Snapshot.WithChanges` derives a snapshot that differs from its parent in one or more resource types. It takes a `ChangeSet` for each type that changes. When you set the derived snapshot on a node whose current snapshot is its parent, the cache marshals and hashes only the changed resources for delta xDS. Each input error is or wraps an exported error, such as `ErrNoChanges`, for `errors.Is`
 - `cache.DeltaSubscription`, `(*stream.Subscription).ApplyReturnedResources` and `(*cache.RawDeltaResponse).ReturnedResourcesChanges` let a server update the returned resources of a delta subscription in place. The cost depends on the number of changed resources, not on the number of resources that the client has
+- An unknown type in `NewSnapshot` or `NewSnapshotWithTTLs` gives an error that matches `ErrUnknownType` with `errors.Is`. `Snapshot.Consistent` on a nil snapshot returns `ErrNilSnapshot`, and `LinearCache.UpdateResource` with a nil resource returns `ErrNilResource`. The error texts do not change
 
 ### Changed
 
@@ -19,7 +20,6 @@
 - `RawDeltaResponse` now holds a `sync.Once`. Do not copy a `RawDeltaResponse` by value. Use a pointer
 - Two `Snapshot` values with the same resources are no longer equal with `reflect.DeepEqual` after the cache or `ConstructVersionMap` uses them, because each holds its own delta state
 - sotw streams that watch a single type URL no longer use `reflect.Select`, which reduces allocations for each response
-- An unknown type in `NewSnapshot` or `NewSnapshotWithTTLs` gives an error that matches `ErrUnknownType` with `errors.Is`. `Snapshot.Consistent` on a nil snapshot returns `ErrNilSnapshot`, and `LinearCache.UpdateResource` with a nil resource returns `ErrNilResource`. The error texts do not change
 
 ### Fixed
 

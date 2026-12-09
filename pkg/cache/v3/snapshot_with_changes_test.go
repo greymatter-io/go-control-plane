@@ -76,7 +76,7 @@ func TestWithChangesCopiesOnlyTheChangedType(t *testing.T) {
 	tc := child.changes.byIndex[types.Cluster]
 	require.NotNil(t, tc)
 	assert.Equal(t, resource.ClusterType, tc.typeURL)
-	assert.Equal(t, []string{"gone"}, tc.deleted)
+	assert.ElementsMatch(t, []string{"added", "gone"}, tc.names, "names holds the updated and the deleted names")
 	assert.Contains(t, tc.versions, "added")
 	assert.Nil(t, child.changes.byIndex[types.Endpoint], "an unchanged type has no entry")
 }
@@ -95,7 +95,7 @@ func TestWithChangesVersionsUpdatedResources(t *testing.T) {
 
 	b, err := MarshalResource(same)
 	require.NoError(t, err)
-	assert.Equal(t, b, tc.marshaled["a"])
+	assert.Equal(t, b, child.marshaled[resource.ClusterType]["a"])
 }
 
 func TestWithChangesDoesNotAliasToDelete(t *testing.T) {
@@ -107,7 +107,21 @@ func TestWithChangesDoesNotAliasToDelete(t *testing.T) {
 	toDelete[0] = "other"
 	tc := child.changes.byIndex[types.Cluster]
 	require.NotNil(t, tc)
-	assert.Equal(t, []string{"a"}, tc.deleted)
+	assert.Equal(t, []string{"a"}, tc.names)
+}
+
+func TestWithChangesNamesHaveNoDuplicates(t *testing.T) {
+	parent := clusterAndEndpointSnapshot(t)
+	child, err := parent.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: {
+		Version:          "2",
+		Resources:        []types.Resource{&cluster.Cluster{Name: "x"}},
+		ResourcesWithTTL: []types.ResourceWithTTL{{Resource: &cluster.Cluster{Name: "y"}}},
+		Delete:           []string{"a", "b", "a", "b", "a"},
+	}})
+	require.NoError(t, err)
+	tc := child.changes.byIndex[types.Cluster]
+	require.NotNil(t, tc)
+	assert.ElementsMatch(t, []string{"x", "y", "a", "b"}, tc.names)
 }
 
 func TestWithChangesFromCopyRecordsTheCopy(t *testing.T) {
@@ -157,7 +171,7 @@ func TestWithChangesVersionsResourcesWithTTL(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
-	require.Equal(t, weak.Make(f.parent), child.origin.builtFrom, "the VersionMap of the child comes from the parent")
+	require.True(t, builtFromParent(child, f.parent), "the VersionMap of the child comes from the parent")
 
 	got := client.drain(t)
 	require.NotNil(t, got)
@@ -258,6 +272,14 @@ func TestWithChangesErrors(t *testing.T) {
 			sentinel: ErrDuplicateResource,
 		},
 		{
+			name: "name two times in ResourcesWithTTL with other Resources",
+			changes: map[resource.Type]ChangeSet{resource.ClusterType: {
+				Version: "2", Resources: []types.Resource{a}, ResourcesWithTTL: []types.ResourceWithTTL{withTTL(b), withTTL(b)},
+			}},
+			want:     prefix + `duplicate resource "b": two times in ResourcesWithTTL`,
+			sentinel: ErrDuplicateResource,
+		},
+		{
 			name: "name in Resources and in ResourcesWithTTL",
 			changes: map[resource.Type]ChangeSet{resource.ClusterType: {
 				Version: "2", Resources: []types.Resource{a}, ResourcesWithTTL: []types.ResourceWithTTL{withTTL(a)},
@@ -320,32 +342,77 @@ func TestWithChangesSameErrorEveryTime(t *testing.T) {
 	}
 }
 
-func TestWithChangesChecksNamesInSortedOrder(t *testing.T) {
+func TestWithChangesChecksEntriesInSliceOrder(t *testing.T) {
 	parent := clusterAndEndpointSnapshot(t)
 	z, a := &cluster.Cluster{Name: "z"}, &cluster.Cluster{Name: "a"}
+	prefix := "type " + resource.ClusterType + ": "
 	tests := []struct {
 		name    string
 		changes ChangeSet
 		want    string
+		// contains is true when want is the start of the error, because the error text
+		// includes the message of the protobuf library.
+		contains bool
 	}{
 		{
 			name:    "Resources",
 			changes: ChangeSet{Version: "2", Resources: []types.Resource{z, z, a, a}},
-			want:    "type " + resource.ClusterType + `: duplicate resource "a": two times in Resources`,
+			want:    prefix + `duplicate resource "z": two times in Resources`,
 		},
 		{
 			name: "ResourcesWithTTL",
 			changes: ChangeSet{Version: "2", ResourcesWithTTL: []types.ResourceWithTTL{
 				{Resource: z}, {Resource: z}, {Resource: a}, {Resource: a},
 			}},
-			want: "type " + resource.ClusterType + `: duplicate resource "a": two times in ResourcesWithTTL`,
+			want: prefix + `duplicate resource "z": two times in ResourcesWithTTL`,
+		},
+		{
+			name: "Resources before ResourcesWithTTL",
+			changes: ChangeSet{
+				Version:          "2",
+				Resources:        []types.Resource{a, nil},
+				ResourcesWithTTL: []types.ResourceWithTTL{{}},
+			},
+			want: prefix + "nil resource: index 1 of Resources",
+		},
+		{
+			name: "ResourcesWithTTL before Delete",
+			changes: ChangeSet{
+				Version:          "2",
+				Resources:        []types.Resource{a},
+				ResourcesWithTTL: []types.ResourceWithTTL{{Resource: a}},
+				Delete:           []string{"a"},
+			},
+			want: prefix + `duplicate resource "a": in Resources and ResourcesWithTTL`,
+		},
+		{
+			name: "marshal error before a later duplicate",
+			changes: ChangeSet{
+				Version:   "2",
+				Resources: []types.Resource{&cluster.Cluster{Name: "bad\xff"}, z, z},
+			},
+			want:     prefix + `resource "bad\xff": `,
+			contains: true,
+		},
+		{
+			name: "marshal error in ResourcesWithTTL",
+			changes: ChangeSet{
+				Version:          "2",
+				ResourcesWithTTL: []types.ResourceWithTTL{{Resource: &cluster.Cluster{Name: "bad\xff"}}, {Resource: z}, {Resource: z}},
+			},
+			want:     prefix + `resource "bad\xff": `,
+			contains: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for range 20 {
 				_, err := parent.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: tt.changes})
-				require.EqualError(t, err, tt.want)
+				if tt.contains {
+					require.ErrorContains(t, err, tt.want)
+				} else {
+					require.EqualError(t, err, tt.want)
+				}
 			}
 		})
 	}
@@ -360,17 +427,17 @@ func requireWrapsMarshalError(t *testing.T, err error) {
 	requireOnlySentinel(t, err, nil)
 }
 
-func TestWithChangesErrorAfterValidationLeavesParent(t *testing.T) {
+func TestWithChangesMarshalErrorLeavesParent(t *testing.T) {
 	parent := clusterAndEndpointSnapshot(t)
 	require.NoError(t, parent.ConstructVersionMap())
-	versionMapAddress, origin := reflect.ValueOf(parent.VersionMap).Pointer(), parent.origin
+	versionMapAddress, owner := reflect.ValueOf(parent.VersionMap).Pointer(), parent.versionMapOwner
 	items := [types.UnknownType]map[string]types.ResourceWithTTL{}
 	for i := range parent.Resources {
 		items[i] = parent.Resources[i].Items
 	}
 
-	// The three types pass validation. In sorted order, the second type is the Endpoint type,
-	// and its resource cannot be marshaled.
+	// In sorted order, the Cluster type is applied first and the second type is the Endpoint
+	// type, whose resource cannot be marshaled. The Route type is not reached.
 	got, err := parent.WithChanges(map[resource.Type]ChangeSet{
 		resource.ClusterType:  {Version: "2", Resources: []types.Resource{&cluster.Cluster{Name: "b"}}},
 		resource.EndpointType: {Version: "3", Resources: []types.Resource{&endpoint.ClusterLoadAssignment{ClusterName: "bad\xff"}}},
@@ -390,7 +457,7 @@ func TestWithChangesErrorAfterValidationLeavesParent(t *testing.T) {
 	assert.True(t, reflect.DeepEqual(twin.Resources, parent.Resources), "the parent keeps its resources")
 	assert.Equal(t, twin.VersionMap, parent.VersionMap)
 	assert.Equal(t, versionMapAddress, reflect.ValueOf(parent.VersionMap).Pointer(), "the parent keeps its VersionMap")
-	assert.Equal(t, origin, parent.origin)
+	assert.Equal(t, owner, parent.versionMapOwner)
 	assert.Nil(t, parent.changes)
 }
 
@@ -423,7 +490,7 @@ func TestWithChangesVersionOnly(t *testing.T) {
 	assert.True(t, sameItems(parent.Resources[types.Cluster].Items, child.Resources[types.Cluster].Items), "the Cluster Items map is the map of the parent")
 
 	require.NoError(t, c.SetSnapshot(context.Background(), node, child))
-	require.Equal(t, weak.Make(parent), child.origin.builtFrom, "the VersionMap of the child comes from the parent")
+	require.True(t, builtFromParent(child, parent), "the VersionMap of the child comes from the parent")
 	require.Len(t, sotw, 1, "the state-of-the-world watch gets the type again")
 	verifyResponseResources(t, sotw, resource.ClusterType, "2", "a", "b")
 	assert.Nil(t, delta.drain(t), "the delta watch gets nothing")
@@ -540,6 +607,12 @@ func openDeltaWatch(t *testing.T, c SnapshotCache, node string) {
 	require.NoError(t, err)
 }
 
+// builtFromParent reports whether the cache built the VersionMap of s from the VersionMap
+// of prev.
+func builtFromParent(s, prev *Snapshot) bool {
+	return s.versionMapBuiltFrom(prev)
+}
+
 func freshVersionMap(t *testing.T, s *Snapshot) map[string]map[string]string {
 	t.Helper()
 	fresh := &Snapshot{Resources: s.Resources}
@@ -571,9 +644,7 @@ func TestSetSnapshotBuildsVersionMapFromParent(t *testing.T) {
 			// This change breaks the immutability rule. It shows that the cache does not hash "kept" again.
 			kept.AltStatName = "mutated"
 
-			child, err := parent.WithChanges(map[resource.Type]ChangeSet{
-				resource.ClusterType: {Version: "2", Resources: []types.Resource{&cluster.Cluster{Name: "added"}}, Delete: []string{"gone"}},
-			})
+			child, err := parent.WithChanges(clusterChanges("2", []types.Resource{&cluster.Cluster{Name: "added"}}, "gone"))
 			require.NoError(t, err)
 			require.NoError(t, c.SetSnapshot(context.Background(), node, child))
 			require.NotNil(t, child.VersionMap, "SetSnapshot must build the child's map from the parent's")
@@ -590,7 +661,11 @@ func TestSetSnapshotBuildsVersionMapFromParent(t *testing.T) {
 			assert.NotContains(t, parent.VersionMap[resource.ClusterType], "added")
 
 			if reuse {
-				assert.Equal(t, tc.marshaled["added"], child.getMarshaledResource(resource.ClusterType, "added"))
+				want, err := MarshalResource(&cluster.Cluster{Name: "added"})
+				require.NoError(t, err)
+				assert.Equal(t, want, child.getMarshaledResource(resource.ClusterType, "added"))
+			} else {
+				assert.Nil(t, child.getMarshaledResource(resource.ClusterType, "added"), "the cache keeps no bytes without the reuse option")
 			}
 		})
 	}
@@ -659,49 +734,60 @@ func TestSetSnapshotDoesNotUseParentMapForEditedCopies(t *testing.T) {
 		resource.ClusterType: {Version: "2", Resources: []types.Resource{&cluster.Cluster{Name: "b"}}},
 	})
 	require.NoError(t, err)
+	// Take the copies before any cache builds the VersionMap of child. A full build clears
+	// the changes of the snapshot, so a later copy has no changes to build from the parent.
+	plainCopy, childCopy := *child, *child
+	require.NotNil(t, childCopy.changes, "the copy shares the changes of the child")
 
 	parentCopy := *parent
 	parentCopy.Resources[types.Cluster] = NewResources("1", []types.Resource{&cluster.Cluster{Name: "a", AltStatName: "edited"}})
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", &parentCopy))
-	openDeltaWatch(t, c, "n")
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", child))
-	openDeltaWatch(t, c, "n")
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, &parentCopy))
+	openDeltaWatch(t, c, fixtureNode)
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, child))
+	openDeltaWatch(t, c, fixtureNode)
 	assert.Equal(t, freshVersionMap(t, child), child.VersionMap, "a copy of the parent is not the parent")
 
 	c2 := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
-	require.NoError(t, c2.SetSnapshot(context.Background(), "n", parent))
-	openDeltaWatch(t, c2, "n")
-	childCopy := *child
-	childCopy.VersionMap = nil // The child's map was built by the first node.
+	require.NoError(t, c2.SetSnapshot(context.Background(), fixtureNode, parent))
+	openDeltaWatch(t, c2, fixtureNode)
 	childCopy.Resources[types.Cluster] = NewResources("2", []types.Resource{&cluster.Cluster{Name: "a"}, &cluster.Cluster{Name: "b", AltStatName: "edited"}})
-	require.NoError(t, c2.SetSnapshot(context.Background(), "n", &childCopy))
-	openDeltaWatch(t, c2, "n")
+	require.NoError(t, c2.SetSnapshot(context.Background(), fixtureNode, &childCopy))
+	openDeltaWatch(t, c2, fixtureNode)
 	assert.Equal(t, freshVersionMap(t, &childCopy), childCopy.VersionMap, "an edited copy of the child must not use the parent's map")
 
 	// An unedited copy of the derived snapshot has the same Resources. Thus, building its map
 	// from the parent's map is correct.
 	c3 := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
-	require.NoError(t, c3.SetSnapshot(context.Background(), "n", parent))
-	openDeltaWatch(t, c3, "n")
-	plainCopy := *child
-	plainCopy.VersionMap = nil
-	require.NoError(t, c3.SetSnapshot(context.Background(), "n", &plainCopy))
+	require.NoError(t, c3.SetSnapshot(context.Background(), fixtureNode, parent))
+	openDeltaWatch(t, c3, fixtureNode)
+	require.NoError(t, c3.SetSnapshot(context.Background(), fixtureNode, &plainCopy))
 	require.NotNil(t, plainCopy.VersionMap, "an unedited copy of the child uses the parent's map")
+	assert.True(t, builtFromParent(&plainCopy, parent), "the copy builds its map from the parent")
 	assert.Equal(t, freshVersionMap(t, &plainCopy), plainCopy.VersionMap)
+}
+
+func TestBuildVersionMapFromParentWithoutVersionsOfTheType(t *testing.T) {
+	// The VersionMap of the parent has no entry for the changed type.
+	parent := &Snapshot{VersionMap: map[string]map[string]string{}}
+	child, err := parent.WithChanges(clusterChanges("2", []types.Resource{&cluster.Cluster{Name: "a"}}))
+	require.NoError(t, err)
+
+	require.True(t, child.buildVersionMapFromParent(parent))
+	assert.Equal(t, freshVersionMap(t, child)[resource.ClusterType], child.VersionMap[resource.ClusterType])
 }
 
 func TestSetSnapshotBuildsVersionMapFromLiteralParent(t *testing.T) {
 	c := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	parent := &Snapshot{}
 	parent.Resources[types.Cluster] = NewResources("1", []types.Resource{&cluster.Cluster{Name: "a"}})
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", parent))
-	openDeltaWatch(t, c, "n")
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, parent))
+	openDeltaWatch(t, c, fixtureNode)
 
 	child, err := parent.WithChanges(map[resource.Type]ChangeSet{
 		resource.ClusterType: {Version: "2", Resources: []types.Resource{&cluster.Cluster{Name: "b"}}},
 	})
 	require.NoError(t, err)
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", child))
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, child))
 	require.NotNil(t, child.VersionMap)
 	assert.Equal(t, parent.VersionMap[resource.ClusterType]["a"], child.VersionMap[resource.ClusterType]["a"])
 }
@@ -710,12 +796,12 @@ func TestSetSnapshotFallsBackWhenParentMapNotBuilt(t *testing.T) {
 	c := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	parent, err := NewSnapshot("1", map[resource.Type][]types.Resource{resource.ClusterType: {&cluster.Cluster{Name: "a"}}})
 	require.NoError(t, err)
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", parent)) // no delta watch: parent map stays nil
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, parent)) // no delta watch: parent map stays nil
 	require.Nil(t, parent.VersionMap)
 
 	child, err := parent.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: {Version: "2"}})
 	require.NoError(t, err)
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", child))
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, child))
 	assert.Nil(t, child.VersionMap, "with no parent map and no delta watch the child stays lazy, as today")
 }
 
@@ -788,7 +874,8 @@ func newDerivedFixtureOn(t *testing.T, c SnapshotCache) *derivedFixture {
 // it deletes "gone".
 func (f *derivedFixture) derive(t *testing.T) *Snapshot {
 	t.Helper()
-	child, err := f.parent.WithChanges(map[resource.Type]ChangeSet{resource.ClusterType: derivedClusterChangeSet()})
+	cs := derivedClusterChangeSet()
+	child, err := f.parent.WithChanges(clusterChanges(cs.Version, cs.Resources, cs.Delete...))
 	require.NoError(t, err)
 	return child
 }
@@ -850,7 +937,7 @@ func TestSetSnapshotBuildsVersionMapFromParentForSeveralTypes(t *testing.T) {
 			require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
 
 			require.NotNil(t, child.VersionMap, "SetSnapshot builds the VersionMap from the parent")
-			assert.Equal(t, weak.Make(f.parent), child.origin.builtFrom)
+			assert.True(t, builtFromParent(child, f.parent))
 			assert.Equal(t, freshVersionMap(t, child), child.VersionMap)
 			assert.Contains(t, f.parent.VersionMap[resource.ClusterType], "gone", "the VersionMap of the parent is unchanged")
 			assert.Contains(t, f.parent.VersionMap[resource.EndpointType], "kept", "the VersionMap of the parent is unchanged")
@@ -880,7 +967,7 @@ func TestSetSnapshotFallsBackWhenOneChangedTypeIsEdited(t *testing.T) {
 			openDeltaWatch(t, f.cache, fixtureNode) // On the full path, the next delta watch builds the VersionMap.
 
 			require.NotNil(t, child.VersionMap)
-			assert.Equal(t, weak.Pointer[Snapshot]{}, child.origin.builtFrom, "the cache builds the VersionMap from all resources")
+			assert.False(t, builtFromParent(child, f.parent), "the cache builds the VersionMap from all resources")
 			assert.Equal(t, freshVersionMap(t, child), child.VersionMap)
 		})
 	}
@@ -905,7 +992,7 @@ func TestSetSnapshotOneResponseForSeveralTypes(t *testing.T) {
 
 	child := f.deriveSeveralTypes(t)
 	require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
-	require.Equal(t, weak.Make(f.parent), child.origin.builtFrom, "the VersionMap of the child comes from the parent")
+	require.True(t, builtFromParent(child, f.parent), "the VersionMap of the child comes from the parent")
 
 	for typ, ch := range sotw {
 		require.Len(t, ch, 1, "one response to the state-of-the-world watch of %s", typ)
@@ -940,7 +1027,7 @@ func TestSetSnapshotDerivedReuseModeRetainsBytesOfEveryChangedType(t *testing.T)
 
 	child := f.deriveSeveralTypes(t)
 	require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
-	require.Equal(t, weak.Make(f.parent), child.origin.builtFrom, "the VersionMap of the child comes from the parent")
+	require.True(t, builtFromParent(child, f.parent), "the VersionMap of the child comes from the parent")
 
 	assert.Len(t, child.marshaled, 2)
 	for _, typ := range []resource.Type{resource.ClusterType, resource.EndpointType} {
@@ -1001,7 +1088,7 @@ func TestSetSnapshotSotwClusterChangeSendsEndpointsAfterClusters(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, child))
-	require.Equal(t, weak.Make(parent), child.origin.builtFrom, "the VersionMap of the child comes from the parent")
+	require.True(t, builtFromParent(child, parent), "the VersionMap of the child comes from the parent")
 
 	require.Len(t, ordered, 2)
 	verifyResponseResources(t, ordered, resource.ClusterType, "2", "a")
@@ -1043,6 +1130,97 @@ func TestSetSnapshotFallsBackWhenChildResourcesAreEdited(t *testing.T) {
 				require.NotNil(t, got, "the changed endpoint resource must be sent")
 				assert.Equal(t, child.VersionMap[resource.EndpointType]["changed"], got.updated["changed"])
 			}
+		})
+	}
+}
+
+// replacedUpdateBytes derives a child that updates "a" to a1. Then it replaces the Resources of
+// the child so that they hold a2 under "a", and calls prepare on the child. It sets the child on
+// a node with a delta watch, and returns the hex of the bytes that the client receives for "a".
+// The cache has the reuse option when reuse is true.
+func replacedUpdateBytes(t *testing.T, reuse bool, a1, a2 types.Resource, prepare func(child *Snapshot)) string {
+	t.Helper()
+	var opts []SnapshotCacheOption
+	if reuse {
+		opts = append(opts, WithReuseUnchangedResources())
+	}
+	c := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t), opts...)
+	parent := clusterSnapshot(t, "1", "a", "b")
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, parent))
+	client := newDeltaTestClient(fixtureNode, resource.ClusterType, nil, nil)
+	client.watch(t, c)
+	require.NotNil(t, client.drain(t))
+	client.watch(t, c)
+
+	child, err := parent.WithChanges(clusterChanges("2", []types.Resource{a1}))
+	require.NoError(t, err)
+	child.Resources[types.Cluster] = NewResources("3", []types.Resource{a2, &cluster.Cluster{Name: "b"}})
+	prepare(child)
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, child))
+
+	got := client.drain(t)
+	require.NotNil(t, got)
+	return got.encoded["a"]
+}
+
+func TestSetSnapshotServesBytesOfTheResourcesThatTheSnapshotHolds(t *testing.T) {
+	a1 := &cluster.Cluster{Name: "a", AltStatName: "one"}
+	a2 := &cluster.Cluster{Name: "a", AltStatName: "two"}
+	b1, err := MarshalResource(a1)
+	require.NoError(t, err)
+	b2, err := MarshalResource(a2)
+	require.NoError(t, err)
+	require.NotEqual(t, b1, b2)
+
+	tests := []struct {
+		name    string
+		prepare func(child *Snapshot)
+	}{
+		{"the cache builds the VersionMap", func(*Snapshot) {}},
+		{"the caller sets the VersionMap", func(child *Snapshot) { child.VersionMap = freshVersionMap(t, child) }},
+	}
+	for _, tt := range tests {
+		for _, reuse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reuse=%t", tt.name, reuse), func(t *testing.T) {
+				got := replacedUpdateBytes(t, reuse, a1, a2, tt.prepare)
+				assert.Equal(t, fmt.Sprintf("%x", b2), got, "the client receives the replacement resource")
+				assert.NotEqual(t, fmt.Sprintf("%x", b1), got)
+			})
+		}
+	}
+}
+
+func TestSetSnapshotInheritsVersionsWhenBuildFromParentIsRefused(t *testing.T) {
+	tests := []struct {
+		name string
+		// setup runs after the fixture opens its delta watch, and returns the edit for the child.
+		setup func(t *testing.T, f *derivedFixture) func(child *Snapshot)
+	}{
+		{"the child resources are edited", func(*testing.T, *derivedFixture) func(*Snapshot) { return withExtraCluster }},
+		{"the node holds another snapshot", func(t *testing.T, f *derivedFixture) func(*Snapshot) {
+			t.Helper()
+			other := newClusterSnapshot(t, "x", f.kept, &cluster.Cluster{Name: "x"})
+			require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, other))
+			openDeltaWatch(t, f.cache, fixtureNode)
+			return func(*Snapshot) {}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDerivedFixture(t, true)
+			edit := tt.setup(t, f)
+			child := f.derive(t)
+			edit(child)
+
+			// This change breaks the immutability rule. It shows that the cache does not hash "kept" again.
+			f.kept.AltStatName = "mutated"
+			require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
+			openDeltaWatch(t, f.cache, fixtureNode) // On the full path, the next delta watch builds the VersionMap.
+
+			require.NotNil(t, child.VersionMap)
+			assert.False(t, builtFromParent(child, f.parent))
+			assert.Equal(t, f.parent.VersionMap[resource.ClusterType]["kept"], child.VersionMap[resource.ClusterType]["kept"],
+				"the child inherits the version of the unchanged object")
 		})
 	}
 }
@@ -1153,7 +1331,7 @@ func TestSetSnapshotDerivedDeltaResponses(t *testing.T) {
 
 			child := f.derive(t)
 			require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
-			require.Equal(t, weak.Make(f.parent), child.origin.builtFrom, "SetSnapshot builds the VersionMap from the parent")
+			require.True(t, builtFromParent(child, f.parent), "SetSnapshot builds the VersionMap from the parent")
 
 			got := client.drain(t)
 			require.NotNil(t, got)
@@ -1231,7 +1409,7 @@ func TestSetSnapshotFallsBackWhenParentVersionMapDiffersFromItsResources(t *test
 			openDeltaWatch(t, c, fixtureNode)
 
 			require.NotNil(t, child.VersionMap)
-			assert.Equal(t, weak.Pointer[Snapshot]{}, child.origin.builtFrom, "the cache builds the VersionMap from all resources")
+			assert.False(t, builtFromParent(child, p), "the cache builds the VersionMap from all resources")
 			assert.NotContains(t, child.VersionMap[resource.ClusterType], "b")
 			assert.Equal(t, freshVersionMap(t, child), child.VersionMap)
 		})
@@ -1273,7 +1451,7 @@ func TestSetSnapshotFallsBackWhenVersionMapOfOneChangedTypeDiffers(t *testing.T)
 			openDeltaWatch(t, c, fixtureNode)
 
 			require.NotNil(t, child.VersionMap)
-			assert.Equal(t, weak.Pointer[Snapshot]{}, child.origin.builtFrom, "the cache builds the VersionMap from all resources")
+			assert.False(t, builtFromParent(child, p), "the cache builds the VersionMap from all resources")
 			assert.Equal(t, freshVersionMap(t, child), child.VersionMap)
 		})
 	}
@@ -1290,6 +1468,6 @@ func TestSetSnapshotDerivedWithDeltaWatchOfUnknownType(t *testing.T) {
 	require.NotPanics(t, func() {
 		require.NoError(t, f.cache.SetSnapshot(context.Background(), fixtureNode, child))
 	})
-	require.Equal(t, weak.Make(f.parent), child.origin.builtFrom, "the VersionMap of the child comes from the parent")
+	require.True(t, builtFromParent(child, f.parent), "the VersionMap of the child comes from the parent")
 	assert.Nil(t, client.drain(t), "a derived snapshot changes no resource of an unknown type")
 }

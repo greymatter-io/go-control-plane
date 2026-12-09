@@ -305,10 +305,10 @@ func (cache *snapshotCache) SetSnapshot(ctx context.Context, node string, snapsh
 			next.keepMarshaled = true
 		}
 		// If WithChanges derived next from prev, build the VersionMap of next from the
-		// VersionMap of prev. With the reuse option, any other snapshot can inherit the
-		// versions of unchanged objects from prev.
-		next.buildVersionMapFromParent(prev)
-		if cache.reuseUnchangedResources {
+		// VersionMap of prev. With the reuse option, a snapshot that this build does not
+		// cover inherits the versions of unchanged objects from prev.
+		built := next.buildVersionMapFromParent(prev)
+		if cache.reuseUnchangedResources && !built {
 			next.inheritVersions(prev)
 		}
 	}

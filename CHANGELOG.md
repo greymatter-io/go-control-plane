@@ -6,7 +6,7 @@
 
 - `Snapshot.WithChanges` and `ChangeSet` derive a snapshot from its parent with changes to one or more resource types. On a node whose current snapshot is the parent, the cache marshals and hashes only the changed resources for delta xDS
 - `cache.DeltaSubscription`, `(*stream.Subscription).ApplyReturnedResources` and `(*cache.RawDeltaResponse).ReturnedResourcesChanges` let a server update the returned resources of a delta subscription in place. The cost depends on the number of changed resources, not on the number of resources that the client has
-- `ErrNilSnapshot`, `ErrNoChanges`, `ErrUnknownType`, `ErrEmptyVersion`, `ErrNilResource`, `ErrDuplicateResource`, and `ErrDeleteConflict` errors, which `WithChanges`, `NewSnapshot`, `NewSnapshotWithTTLs`, `Snapshot.Consistent`, and `LinearCache.UpdateResource` return for invalid input
+- `ErrNilSnapshot`, `ErrNoChanges`, `ErrUnknownType`, `ErrEmptyVersion`, `ErrNilResource`, `ErrDuplicateResource`, and `ErrDeleteConflict` errors, which `Snapshot.WithChanges`, `NewSnapshot`, `NewSnapshotWithTTLs`, `Snapshot.Consistent`, `Snapshot.ConstructVersionMap`, and `LinearCache.UpdateResource` return for invalid input
 
 ### Changed
 

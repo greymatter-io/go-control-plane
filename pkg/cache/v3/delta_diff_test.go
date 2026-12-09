@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"testing"
 	"weak"
@@ -34,7 +35,7 @@ func clusterSnapshot(t *testing.T, version string, names ...string) *Snapshot {
 
 func clusterWatch(sub Subscription) DeltaResponseWatch {
 	return DeltaResponseWatch{
-		Request:      &DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"},
+		Request:      &DeltaRequest{Node: &core.Node{Id: fixtureNode}, TypeUrl: resource.ClusterType, ResponseNonce: "1"},
 		subscription: sub,
 	}
 }
@@ -42,16 +43,16 @@ func clusterWatch(sub Subscription) DeltaResponseWatch {
 func TestDeltaResponseReturnedResourcesChanges(t *testing.T) {
 	c := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	first := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", first))
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, first))
 
-	client := newDeltaTestClient("n", resource.ClusterType, nil, nil)
+	client := newDeltaTestClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.watch(t, c)
 	require.NotNil(t, client.drain(t))
 	client.watch(t, c)
 
 	next, err := first.WithChanges(clusterChanges("2", updateOf("a", 1), "b"))
 	require.NoError(t, err)
-	require.NoError(t, c.SetSnapshot(context.Background(), "n", next))
+	require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, next))
 
 	resp := <-client.ch
 	raw, ok := resp.(*RawDeltaResponse)
@@ -176,14 +177,14 @@ func TestReturnedSnapshotOfOtherTypeIsIgnored(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 			first := clusterSnapshot(t, "1", "a", "b")
-			require.NoError(t, c.SetSnapshot(context.Background(), "n", first))
+			require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, first))
 
 			base := stream.NewDeltaSubscription(nil, nil, nil, true)
 			base.ApplyReturnedResources(maps.Clone(first.GetVersionMap(resource.ClusterType)), nil, nil)
 			sub := otherTypeSubscription{Subscription: base, value: value}
 
 			ch := make(chan DeltaResponse, 2)
-			req := &DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}
+			req := &DeltaRequest{Node: &core.Node{Id: fixtureNode}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}
 			cancel, err := c.CreateDeltaWatch(t.Context(), req, sub, ch)
 			require.NoError(t, err)
 			t.Cleanup(cancel)
@@ -191,7 +192,7 @@ func TestReturnedSnapshotOfOtherTypeIsIgnored(t *testing.T) {
 
 			next, err := first.WithChanges(clusterChanges("2", updateOf("a", 1)))
 			require.NoError(t, err)
-			require.NoError(t, c.SetSnapshot(context.Background(), "n", next))
+			require.NoError(t, c.SetSnapshot(context.Background(), fixtureNode, next))
 
 			require.Len(t, ch, 1)
 			out := mustDeltaOutcome(<-ch)
@@ -262,10 +263,15 @@ func clusterChanges(version string, update []types.Resource, del ...string) map[
 	return map[resource.Type]ChangeSet{resource.ClusterType: {Version: version, Resources: update, Delete: del}}
 }
 
+// numberedName returns the name of the numbered resource i.
+func numberedName(i int) string {
+	return fmt.Sprintf("r%04d", i)
+}
+
 func numberedNames(n int) []string {
 	names := make([]string, n)
 	for i := range names {
-		names[i] = fmt.Sprintf("r%04d", i)
+		names[i] = numberedName(i)
 	}
 	return names
 }
@@ -273,15 +279,15 @@ func numberedNames(n int) []string {
 func TestDeltaUpdateFromDiffUsesChangedNames(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", numberedNames(1000)...)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 
 	next, err := base.WithChanges(clusterChanges("2",
 		[]types.Resource{diffResource(resource.ClusterType, "r0001", 1), diffResource(resource.ClusterType, "r0002", 1)},
 		"r0003"))
 	require.NoError(t, err)
-	got := setSnapshot(t, cache, "n", next, client)[0]
+	got := setSnapshot(t, cache, fixtureNode, next, client)[0]
 
 	require.NotNil(t, got)
 	assert.Len(t, got.updated, 2)
@@ -293,21 +299,21 @@ func TestDeltaUpdateFromDiffUsesChangedNames(t *testing.T) {
 func TestDeltaUpdateFromDiffRemovalOnly(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b", "c")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	subscribedToB := newDiffClient("n", resource.ClusterType, []string{"a", "b"}, nil)
-	notSubscribed := newDiffClient("n", resource.ClusterType, []string{"a"}, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	subscribedToB := newDiffClient(fixtureNode, resource.ClusterType, []string{"a", "b"}, nil)
+	notSubscribed := newDiffClient(fixtureNode, resource.ClusterType, []string{"a"}, nil)
 	subscribedToB.settled(t, cache, base)
 	notSubscribed.settled(t, cache, base)
 
 	next, err := base.WithChanges(clusterChanges("2", nil, "b"))
 	require.NoError(t, err)
-	got := setSnapshot(t, cache, "n", next, subscribedToB, notSubscribed)
+	got := setSnapshot(t, cache, fixtureNode, next, subscribedToB, notSubscribed)
 
 	require.NotNil(t, got[0])
 	assert.Equal(t, []string{"b"}, got[0].removed)
 	assert.Empty(t, got[0].updated)
 	assert.Nil(t, got[1], "a watch that does not name the deleted resource stays open")
-	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
+	assert.Equal(t, 1, cache.GetStatusInfo(fixtureNode).GetNumDeltaWatches())
 	update := updatesFromDiff(cache)
 	assert.EqualValues(t, 2, update)
 }
@@ -315,13 +321,13 @@ func TestDeltaUpdateFromDiffRemovalOnly(t *testing.T) {
 func TestDeltaUpdateFromDiffSendsNewlySubscribedName(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, []string{"a", "later"}, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, []string{"a", "later"}, nil)
 	client.settled(t, cache, base)
 
 	next, err := base.WithChanges(clusterChanges("2", updateOf("later", 0)))
 	require.NoError(t, err)
-	got := setSnapshot(t, cache, "n", next, client)[0]
+	got := setSnapshot(t, cache, fixtureNode, next, client)[0]
 
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "later")
@@ -384,7 +390,8 @@ func TestDeltaDiffBoundEvictsOldestPrev(t *testing.T) {
 		// After one node for each prev, the cache keeps the diffs of the newest
 		// maxSnapshotDiffs prevs.
 		for j, prev := range prevSnapshots {
-			kept := next.delta.storedDiff(prev.deltaRef()) != nil
+			prevRef := prev.deltaRef()
+			kept := slices.ContainsFunc(next.delta.diffs, func(d snapshotDiff) bool { return d.prev == prevRef })
 			assert.Equal(t, j >= prevs-maxSnapshotDiffs, kept, "diff of prev %d", j)
 		}
 	}
@@ -402,29 +409,29 @@ func TestDeltaWatchNotReachedBySetSnapshotFallsBack(t *testing.T) {
 		return snap
 	}
 	first := build("1", 0, 0)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", first))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, first))
 	require.NoError(t, first.ConstructVersionMap())
 
 	// The cluster watch has a channel that nobody reads.
 	blocked := stream.NewDeltaSubscription(nil, nil, maps.Clone(first.GetVersionMap(resource.ClusterType)), true)
 	cancelBlocked, err := cache.CreateDeltaWatch(t.Context(),
-		&DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}, &blocked, make(chan DeltaResponse),
+		&DeltaRequest{Node: &core.Node{Id: fixtureNode}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}, &blocked, make(chan DeltaResponse),
 	)
 	require.NoError(t, err)
 
-	endpoints := newDiffClient("n", resource.EndpointType, nil, nil)
+	endpoints := newDiffClient(fixtureNode, resource.EndpointType, nil, nil)
 	endpoints.settled(t, cache, first)
 
 	second := build("2", 1, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	require.ErrorIs(t, cache.SetSnapshot(ctx, "n", second), context.Canceled)
+	require.ErrorIs(t, cache.SetSnapshot(ctx, fixtureNode, second), context.Canceled)
 	require.Nil(t, endpoints.real.drain(t))
 	before := updatesFromDiff(cache)
 
 	cancelBlocked()
 	third := build("3", 2, 2)
-	got := setSnapshot(t, cache, "n", third, endpoints)[0]
+	got := setSnapshot(t, cache, fixtureNode, third, endpoints)[0]
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "e")
 	after := updatesFromDiff(cache)
@@ -434,15 +441,15 @@ func TestDeltaWatchNotReachedBySetSnapshotFallsBack(t *testing.T) {
 func TestDeltaChangesIgnoredWhenResourcesEditedAfterWithChanges(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 
 	next, err := base.WithChanges(clusterChanges("2", updateOf("a", 1)))
 	require.NoError(t, err)
 	withExtraCluster(next)
 
-	got := setSnapshot(t, cache, "n", next, client)[0]
+	got := setSnapshot(t, cache, fixtureNode, next, client)[0]
 	require.NotNil(t, got)
 	assert.Contains(t, got.updated, "extra")
 	assert.Contains(t, got.updated, "a")
@@ -511,16 +518,16 @@ func TestDeltaStructCopyMatrix(t *testing.T) {
 func TestDeltaSameSnapshotSetAgainNoDiff(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	snap := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", snap))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, snap))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, snap)
 
 	for range 2 {
-		require.Nil(t, setSnapshot(t, cache, "n", snap, client)[0])
+		require.Nil(t, setSnapshot(t, cache, fixtureNode, snap, client)[0])
 	}
 	require.NotNil(t, snap.delta)
 	assert.Empty(t, snap.delta.diffs)
-	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
+	assert.Equal(t, 1, cache.GetStatusInfo(fixtureNode).GetNumDeltaWatches())
 }
 
 func TestSnapshotChangedNames(t *testing.T) {
@@ -528,8 +535,8 @@ func TestSnapshotChangedNames(t *testing.T) {
 	require.NoError(t, base.ConstructVersionMap())
 	derived, err := base.WithChanges(clusterChanges("2", updateOf("a", 1), "c", "c"))
 	require.NoError(t, err)
-	derived.buildVersionMapFromParent(base)
-	require.Equal(t, weak.Make(base), derived.origin.builtFrom, "the VersionMap of derived must come from base")
+	require.True(t, derived.buildVersionMapFromParent(base))
+	require.True(t, builtFromParent(derived, base), "the VersionMap of derived must come from base")
 	rebuilt := clusterSnapshot(t, "3", "a", "b", "d")
 
 	tests := []struct {
@@ -578,8 +585,8 @@ func TestSnapshotChangedNamesForSeveralTypes(t *testing.T) {
 		resource.EndpointType: {Version: "2", Resources: []types.Resource{diffResource(resource.EndpointType, "x", 1)}, Delete: []string{"y"}},
 	})
 	require.NoError(t, err)
-	derived.buildVersionMapFromParent(base)
-	require.Equal(t, weak.Make(base), derived.origin.builtFrom, "the VersionMap of derived must come from base")
+	require.True(t, derived.buildVersionMapFromParent(base))
+	require.True(t, builtFromParent(derived, base), "the VersionMap of derived must come from base")
 
 	tests := []struct {
 		name    string
@@ -657,15 +664,15 @@ func (c *diffClient) updateSubscriptions(subscribe, unsubscribe []string) {
 func TestDeltaACKUpToDateOpensWatchWithoutComparison(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", numberedNames(100)...)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 
 	before := acksFromDiff(cache)
 	client.request(t, cache, base)
 	require.Nil(t, client.compare(t, "ack"))
 	assert.EqualValues(t, 1, acksFromDiff(cache)-before)
-	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
+	assert.Equal(t, 1, cache.GetStatusInfo(fixtureNode).GetNumDeltaWatches())
 }
 
 func TestDeltaACKUpToDateAllocationsDoNotDependOnResources(t *testing.T) {
@@ -673,8 +680,8 @@ func TestDeltaACKUpToDateAllocationsDoNotDependOnResources(t *testing.T) {
 		// The test logger stores each message, so its allocations vary between runs.
 		cache := NewSnapshotCache(false, IDHash{}, log.LoggerFuncs{})
 		base := clusterSnapshot(t, "1", numberedNames(n)...)
-		require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-		client := newDiffClient("n", resource.ClusterType, nil, nil)
+		require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+		client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 		client.settled(t, cache, base)
 
 		before := acksFromDiff(cache)
@@ -693,14 +700,14 @@ func TestDeltaACKUpToDateAllocationsDoNotDependOnResources(t *testing.T) {
 func TestDeltaACKOneSnapshotBehindUsesDiff(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", numberedNames(100)...)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 	client.dropWatch()
 
 	next, err := base.WithChanges(clusterChanges("2", updateOf("r0001", 1), "r0002"))
 	require.NoError(t, err)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, next))
 
 	before := acksFromDiff(cache)
 	client.request(t, cache, next)
@@ -719,26 +726,26 @@ func TestDeltaACKOneSnapshotBehindUsesDiff(t *testing.T) {
 func TestDeltaACKOneSnapshotBehindOpensWatchWhenNothingChanged(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, []string{"a"}, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, []string{"a"}, nil)
 	client.settled(t, cache, base)
 	client.dropWatch()
 
 	next, err := base.WithChanges(clusterChanges("2", updateOf("b", 1)))
 	require.NoError(t, err)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, next))
 
 	before := acksFromDiff(cache)
 	client.request(t, cache, next)
 	require.Nil(t, client.compare(t, "ack"), "the client does not subscribe to b")
 	assert.EqualValues(t, 1, acksFromDiff(cache)-before)
-	assert.Equal(t, 1, cache.GetStatusInfo("n").GetNumDeltaWatches())
+	assert.Equal(t, 1, cache.GetStatusInfo(fixtureNode).GetNumDeltaWatches())
 
 	// The watch holds the returned snapshot of next, so the cache answers the next update
 	// from a diff.
 	later, err := next.WithChanges(clusterChanges("3", updateOf("a", 1)))
 	require.NoError(t, err)
-	got := setSnapshot(t, cache, "n", later, client)[0]
+	got := setSnapshot(t, cache, fixtureNode, later, client)[0]
 	require.NotNil(t, got)
 	update := updatesFromDiff(cache)
 	assert.EqualValues(t, 1, update)
@@ -751,20 +758,20 @@ func TestDeltaACKOneSnapshotBehindOpensWatchWhenNothingChanged(t *testing.T) {
 func TestDeltaACKTwoSnapshotsBehindMatchesReference(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", numberedNames(100)...)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 	client.dropWatch()
 
 	middle, err := base.WithChanges(clusterChanges("2", updateOf("r0001", 1), "r0002"))
 	require.NoError(t, err)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", middle))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, middle))
 	// The second change reverts r0001 and changes r0003.
 	last, err := middle.WithChanges(clusterChanges("3", []types.Resource{
 		diffResource(resource.ClusterType, "r0001", 0), diffResource(resource.ClusterType, "r0003", 1),
 	}))
 	require.NoError(t, err)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", last))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, last))
 
 	before := acksFromDiff(cache)
 	client.request(t, cache, last)
@@ -803,13 +810,13 @@ func TestDeltaACKWithSubscribeChangeUsesFullComparison(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 			base := clusterSnapshot(t, "1", "a", "b")
-			require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-			client := newDiffClient("n", resource.ClusterType, []string{"a"}, nil)
+			require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+			client := newDiffClient(fixtureNode, resource.ClusterType, []string{"a"}, nil)
 			client.settled(t, cache, base)
 			client.dropWatch()
 
 			tc.sub(client)
-			req := &DeltaRequest{Node: &core.Node{Id: "n"}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}
+			req := &DeltaRequest{Node: &core.Node{Id: fixtureNode}, TypeUrl: resource.ClusterType, ResponseNonce: "1"}
 			tc.req(req)
 			before := acksFromDiff(cache)
 			cancel, err := cache.CreateDeltaWatch(t.Context(), req, &client.real.sub, client.real.ch)
@@ -828,8 +835,8 @@ func TestDeltaACKWithSubscribeChangeUsesFullComparison(t *testing.T) {
 func TestDeltaRequestWithoutNonceIsNotAnACK(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 	client.dropWatch()
 	client.real.nonce = ""
@@ -847,8 +854,8 @@ func TestDeltaRequestWithoutNonceIsNotAnACK(t *testing.T) {
 func TestDeltaNACKFollowsACKRules(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	base := clusterSnapshot(t, "1", numberedNames(50)...)
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, base)
 
 	t.Run("up to date", func(t *testing.T) {
@@ -862,7 +869,7 @@ func TestDeltaNACKFollowsACKRules(t *testing.T) {
 		client.dropWatch()
 		next, err := base.WithChanges(clusterChanges("2", updateOf("r0001", 1)))
 		require.NoError(t, err)
-		require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
+		require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, next))
 
 		before := acksFromDiff(cache)
 		client.nack(t, cache, next)
@@ -873,12 +880,12 @@ func TestDeltaNACKFollowsACKRules(t *testing.T) {
 
 func TestDeltaACKAfterPrevCollectedFallsBack(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	var gone weak.Pointer[Snapshot]
 	var next *Snapshot
 	func() {
 		base := clusterSnapshot(t, "1", numberedNames(20)...)
-		require.NoError(t, cache.SetSnapshot(context.Background(), "n", base))
+		require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, base))
 		client.settled(t, cache, base)
 		client.dropWatch()
 
@@ -887,7 +894,7 @@ func TestDeltaACKAfterPrevCollectedFallsBack(t *testing.T) {
 		require.NoError(t, err)
 		gone = weak.Make(base)
 	}()
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", next))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, next))
 
 	for range 100 {
 		if gone.Value() == nil {
@@ -911,8 +918,8 @@ func TestDeltaACKAfterPrevCollectedFallsBack(t *testing.T) {
 func TestDeltaACKUsesOwnRefOfStructCopy(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	orig := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", orig))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, orig))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, orig)
 	client.dropWatch()
 
@@ -920,7 +927,7 @@ func TestDeltaACKUsesOwnRefOfStructCopy(t *testing.T) {
 	cp := *orig
 	withExtraCluster(&cp)
 	cp.VersionMap = nil
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", &cp))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, &cp))
 
 	before := acksFromDiff(cache)
 	client.request(t, cache, &cp)
@@ -933,13 +940,13 @@ func TestDeltaACKUsesOwnRefOfStructCopy(t *testing.T) {
 func TestDeltaACKOnStructCopyWithSharedVersionMapFallsBack(t *testing.T) {
 	cache := NewSnapshotCache(false, IDHash{}, log.NewTestLogger(t))
 	orig := clusterSnapshot(t, "1", "a", "b")
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", orig))
-	client := newDiffClient("n", resource.ClusterType, nil, nil)
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, orig))
+	client := newDiffClient(fixtureNode, resource.ClusterType, nil, nil)
 	client.settled(t, cache, orig)
 	client.dropWatch()
 
 	cp := *orig
-	require.NoError(t, cache.SetSnapshot(context.Background(), "n", &cp))
+	require.NoError(t, cache.SetSnapshot(context.Background(), fixtureNode, &cp))
 
 	before := acksFromDiff(cache)
 	client.request(t, cache, &cp)

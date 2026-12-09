@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"weak"
 
 	"github.com/stretchr/testify/require"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
@@ -214,7 +213,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 				versions := map[string]string{resource.ClusterType: "0", resource.EndpointType: "0"}
 				for i := range names {
 					for _, typ := range typeURLs {
-						name := fmt.Sprintf("r%02d", i)
+						name := numberedName(i)
 						state[typ][name] = diffResource(typ, name, 0)
 					}
 				}
@@ -231,7 +230,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 				newClients := func() []*deltaTestClient {
 					return []*deltaTestClient{
 						newDeltaTestClient(node, resource.ClusterType, nil, nil),
-						newDeltaTestClient(node, resource.ClusterType, []string{"r01", "r02", "r05", "zz"}, nil),
+						newDeltaTestClient(node, resource.ClusterType, []string{numberedName(1), numberedName(2), numberedName(5), absentName}, nil),
 						newDeltaTestClient(node, resource.EndpointType, nil, nil),
 					}
 				}
@@ -274,7 +273,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 						var del []string
 						seen := map[string]bool{}
 						for range rng.Intn(4) {
-							name := fmt.Sprintf("r%02d", rng.Intn(names+10))
+							name := numberedName(rng.Intn(names + 10))
 							if seen[name] {
 								continue
 							}
@@ -283,7 +282,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 							update = append(update, diffResource(typ, name, rng.Intn(3)))
 						}
 						for range rng.Intn(3) {
-							if name := fmt.Sprintf("r%02d", rng.Intn(names+10)); !seen[name] {
+							if name := numberedName(rng.Intn(names + 10)); !seen[name] {
 								del = append(del, name)
 							}
 						}
@@ -326,7 +325,7 @@ func TestSetSnapshotWithChangesMatchesRebuiltSnapshots(t *testing.T) {
 					}
 					require.NoError(t, derived.SetSnapshot(context.Background(), node, cur))
 					if wantFromParent {
-						require.Equal(t, weak.Make(parent), cur.origin.builtFrom, "seed %d step %d: the VersionMap comes from the parent", seed, step)
+						require.True(t, builtFromParent(cur, parent), "seed %d step %d: the VersionMap comes from the parent", seed, step)
 						if len(changes) > 1 {
 							fromParentSeveralTypes++
 						}
@@ -497,7 +496,6 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 	}
 	cache := NewSnapshotCache(rng.Intn(2) == 0, IDHash{}, log.NewTestLogger(t), opts...)
 
-	name := func(i int) string { return fmt.Sprintf("r%02d", i) }
 	version := 0
 	nextVersion := func() string {
 		version++
@@ -511,7 +509,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 			st.gens[typ] = map[string]int{}
 			st.versions[typ] = "0"
 			for range 6 {
-				st.gens[typ][name(rng.Intn(names))] = rng.Intn(3)
+				st.gens[typ][numberedName(rng.Intn(names))] = rng.Intn(3)
 			}
 		}
 		nodes[i] = &diffNode{id: fmt.Sprintf("n%d", i), headState: st}
@@ -542,7 +540,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 	subscriptionNames := func() []string {
 		var out []string
 		for range rng.Intn(4) {
-			out = append(out, name(rng.Intn(names)))
+			out = append(out, numberedName(rng.Intn(names)))
 		}
 		return out
 	}
@@ -555,11 +553,11 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 		case 1:
 			subscribed = []string{"*"}
 		case 2:
-			subscribed = append([]string{name(rng.Intn(names))}, subscriptionNames()...)
+			subscribed = append([]string{numberedName(rng.Intn(names))}, subscriptionNames()...)
 		case 3: // Wildcard and an explicit name.
-			subscribed = append([]string{"*", name(rng.Intn(names))}, subscriptionNames()...)
+			subscribed = append([]string{"*", numberedName(rng.Intn(names))}, subscriptionNames()...)
 		default:
-			subscribed = append([]string{name(rng.Intn(names)), absentName}, subscriptionNames()...)
+			subscribed = append([]string{numberedName(rng.Intn(names)), absentName}, subscriptionNames()...)
 		}
 		// Some clients start with versions from an earlier connection.
 		var initial map[string]string
@@ -574,7 +572,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 					}
 				}
 			}
-			initial[name(rng.Intn(names))] = staleVersion
+			initial[numberedName(rng.Intn(names))] = staleVersion
 			initial[goneName] = staleVersion
 		}
 		c := newDiffClient(n.id, typ, subscribed, initial)
@@ -629,7 +627,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 			n.head.changes != nil && n.head.changes.parent.Value() == prev
 		require.NoError(t, cache.SetSnapshot(ctx, n.id, n.head))
 		if fromParent {
-			require.Equal(t, weak.Make(prev), n.head.origin.builtFrom, "seed %d: the VersionMap of the head comes from its parent", seed)
+			require.True(t, builtFromParent(n.head, prev), "seed %d: the VersionMap of the head comes from its parent", seed)
 			changedTypes := 0
 			for _, tc := range n.head.changes.byIndex {
 				if tc != nil {
@@ -670,7 +668,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 			seen := map[string]bool{}
 			if kind == deriveUpdatesAndDeletes || kind == deriveUpdatesOnly || kind == deriveDuplicateDeletes {
 				for range rng.Intn(4) {
-					nm := name(rng.Intn(names))
+					nm := numberedName(rng.Intn(names))
 					if seen[nm] {
 						continue
 					}
@@ -682,7 +680,7 @@ func runDeltaDifferential(t *testing.T, seed int64, ops int) {
 			}
 			if kind == deriveUpdatesAndDeletes || kind == deriveDeletesOnly || kind == deriveDuplicateDeletes {
 				for range 1 + rng.Intn(3) {
-					nm := name(rng.Intn(names))
+					nm := numberedName(rng.Intn(names))
 					if seen[nm] {
 						continue
 					}
